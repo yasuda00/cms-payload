@@ -13,6 +13,16 @@ This template comes configured with the bare minimum to get started on anything 
 
 Keep the bucket private; Payload serves files through its upload access checks. Existing media becomes **Internal** on migration; only explicitly public files are visible to shoppers. Existing local files are not copied to Neon automatically. Existing users become staff without department assignments; provision a platform admin before exposing the migrated app.
 
+## Stripe test checkout
+
+1. Back up the database and apply the new migration with `npm run payload -- migrate` using the direct connection. Checkout stays unavailable without Stripe configuration.
+2. In Stripe test mode, register `${SHOP_URL}/api/stripe/webhook` for `checkout.session.completed`. Set `SHOP_URL` to the exact storefront origin (no trailing path), `STRIPE_MODE=test`, `STRIPE_SECRET_KEY` to the test API key, and `STRIPE_WEBHOOK_SECRET` to that endpoint’s signing secret. Put secrets in local or deployment environment settings, not in Git. For local testing, use `stripe listen --events checkout.session.completed --forward-to localhost:3000/api/stripe/webhook` and its signing secret.
+3. Add a published product to the cart, pay with a Stripe test card, and confirm the order is **Paid** in Payload’s **Orders** collection. A return before the webhook arrives shows payment as unconfirmed. Returning from cancelled Checkout keeps the cart.
+
+The cart is shared across shopping sections and persists in the same browser. Checkout supports cards and one currency per cart. Variant inventory is checked before checkout, but not reserved or decremented; this is not an inventory or fulfillment system. Apply rate limits to `/api/checkout` at the hosting layer before enabling public checkout.
+
+For live cutover, use commercial-eligible hosting and activate your Stripe account. On Vercel **Production** only, switch to `STRIPE_MODE=live`, a live API key, and the signing secret for a separately registered live webhook, then redeploy. Keep local and Preview environments on test credentials. Test and live orders are stored with distinct mode values and never confirm against one another.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

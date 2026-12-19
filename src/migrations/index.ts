@@ -1,5 +1,7 @@
 import * as migration_20261219_074846_initial from './20261219_074846_initial';
 import * as migration_20261219_084352_storefront_catalog from './20261219_084352_storefront_catalog';
+import * as migration_20261219_093314_stripe_orders from './20261219_093314_stripe_orders';
+
 
 export const migrations = [
   {
@@ -10,6 +12,12 @@ export const migrations = [
   {
     up: migration_20261219_084352_storefront_catalog.up,
     down: migration_20261219_084352_storefront_catalog.down,
-    name: '20261219_084352_storefront_catalog'
+    name: '20261219_084352_storefront_catalog',
   },
+  {
+    up: migration_20261219_093314_stripe_orders.up,
+    down: migration_20261219_093314_stripe_orders.down,
+    name: '20261219_093314_stripe_orders',
+  },
+
 ];

@@ -2,6 +2,8 @@ import Link from 'next/link'
 import { getPayload } from 'payload'
 
 import config from '@/payload.config'
+import { formatPrice } from '@/shop/cart'
+import { AddToCart } from './cart/controls'
 
 export default async function HomePage({
   searchParams,
@@ -36,6 +38,7 @@ export default async function HomePage({
       <h1>Shop</h1>
       <nav aria-label="Shopping sections">
         <Link href="/" aria-current={!section ? 'page' : undefined}>All products</Link>
+        <Link href="/cart">Cart</Link>
         {categories.docs.map((category) => (
           <Link key={category.id} href={`/?section=${encodeURIComponent(category.slug)}`}
             aria-current={section === category.slug ? 'page' : undefined}>
@@ -46,10 +49,11 @@ export default async function HomePage({
       {products.docs.length === 0 && <p>No products to show.</p>}
       <ul className="products">
         {products.docs.map((product) => {
-          const formatter = new Intl.NumberFormat('en', { style: 'currency', currency: product.currency })
-          const divisor = 10 ** (formatter.resolvedOptions().maximumFractionDigits ?? 2)
-          const formatPrice = (price: number) => formatter.format(price / divisor)
           const image = typeof product.image === 'object' ? product.image : null
+          const baseItem = { productId: product.id, currency: product.currency, quantity: 1 }
+          const items = product.variants?.length ? product.variants.flatMap(variant => variant.id ? [{
+            ...baseItem, variantId: variant.id, name: `${product.name} — ${variant.name}`, price: variant.price ?? product.price,
+          }] : []) : [{ ...baseItem, variantId: null, name: product.name, price: product.price }]
           return (
             <li key={product.id}>
               {/* Payload serves this file through collection access control. */}
@@ -57,12 +61,8 @@ export default async function HomePage({
               {image?.url && <img src={image.url} alt={image.alt} width={image.width ?? undefined} height={image.height ?? undefined} loading="lazy" />}
               <h2>{product.name}</h2>
               {product.description && <p>{product.description}</p>}
-              <p>{formatPrice(product.price)}</p>
-              {!!product.variants?.length && <ul aria-label="Variants">
-                {product.variants.map((variant) => (
-                  <li key={variant.id}>{variant.name} — {formatPrice(variant.price ?? product.price)}</li>
-                ))}
-              </ul>}
+              <p>{formatPrice(product.price, product.currency)}</p>
+              <AddToCart items={items} />
             </li>
           )
         })}
