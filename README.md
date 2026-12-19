@@ -2,37 +2,15 @@
 
 This template comes configured with the bare minimum to get started on anything you need.
 
-## Quick start
+## Set up Neon
 
-This template can be deployed directly from our Cloud hosting and it will setup MongoDB and cloud S3 object storage for media.
+1. Copy any missing keys from `.env.example` into your gitignored `.env`. Set `PAYLOAD_SECRET` to a strong random secret; keep an existing value if the app already uses it.
+2. In Neon Console, choose a branch and copy its Postgres connection string into `DATABASE_URL`, keeping the TLS options Neon supplies. Use a direct (unpooled) connection when running migrations.
+3. Create or select a **private** object storage bucket on that same branch. Set `S3_BUCKET` to its name and copy the four `AWS_*` values from **Connect → Storage**. Use a branch-scoped credential with `storage:write` so Payload can upload, read, and delete files. Leave both `S3_BUCKET` and `AWS_ENDPOINT_URL_S3` blank only if you want local uploads.
+4. Run `npm ci`, then `npm run payload -- migrate` against a fresh database without existing Payload tables. Schema changes are not pushed automatically. If this database already has Payload tables, baseline its schema before applying this initial migration.
+5. Run `npm run dev`, open `http://localhost:3000/admin`, and upload a test image under **Media**. Check that it opens through Payload and appears in the Neon bucket.
 
-## Quick Start - local setup
-
-To spin up this template locally, follow these steps:
-
-### Clone
-
-After you click the `Deploy` button above, you'll want to have standalone copy of this repo on your machine. If you've already cloned this repo, skip to [Development](#development).
-
-### Development
-
-1. First [clone the repo](#clone) if you have not done so already
-2. `cd my-project && cp .env.example .env` to copy the example environment variables. You'll need to add the `MONGODB_URL` from your Cloud project to your `.env` if you want to use S3 storage and the MongoDB database that was created for you.
-
-3. `pnpm install && pnpm dev` to install dependencies and start the dev server
-4. open `http://localhost:3000` to open the app in your browser
-
-That's it! Changes made in `./src` will be reflected in your app. Follow the on-screen instructions to login and create your first admin user. Then check out [Production](#production) once you're ready to build and serve your app, and [Deployment](#deployment) when you're ready to go live.
-
-#### Docker (Optional)
-
-If you prefer to use Docker for local development instead of a local MongoDB instance, the provided docker-compose.yml file can be used.
-
-To do so, follow these steps:
-
-- Modify the `MONGODB_URL` in your `.env` file to `mongodb://127.0.0.1/<dbname>`
-- Modify the `docker-compose.yml` file's `MONGODB_URL` to match the above `<dbname>`
-- Run `docker-compose up` to start the database, optionally pass `-d` to run in the background.
+The bucket stays private, but the app's existing Media read policy is public. Existing local uploads are not copied to Neon automatically.
 
 ## How it works
 
@@ -54,13 +32,7 @@ See the [Collections](https://payloadcms.com/docs/configuration/collections) doc
 
 ### Docker
 
-Alternatively, you can use [Docker](https://www.docker.com) to spin up this template locally. To do so, follow these steps:
-
-1. Follow [steps 1 and 2 from above](#development), the docker-compose file will automatically use the `.env` file in your project root
-1. Next run `docker-compose up`
-1. Follow [steps 4 and 5 from above](#development) to login and create your first admin user
-
-That's it! The Docker instance will help you get up and running quickly while also standardizing the development environment across your teams.
+To run the dev server in Docker, configure `.env` and run the migration as described in [Set up Neon](#set-up-neon), then run `docker compose up` instead of `npm run dev`.
 
 ## Questions
 
