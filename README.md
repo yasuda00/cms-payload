@@ -8,9 +8,10 @@ This template comes configured with the bare minimum to get started on anything 
 2. In Neon Console, choose a branch and copy its Postgres connection string into `DATABASE_URL`, keeping the TLS options Neon supplies. Use a direct (unpooled) connection when running migrations.
 3. Create or select a **private** object storage bucket on that same branch. Set `S3_BUCKET` to its name and copy the four `AWS_*` values from **Connect → Storage**. Use a branch-scoped credential with `storage:write` so Payload can upload, read, and delete files. Leave both `S3_BUCKET` and `AWS_ENDPOINT_URL_S3` blank only if you want local uploads.
 4. Run `npm ci`, then `npm run payload -- migrate` against a fresh database without existing Payload tables. Schema changes are not pushed automatically. If this database already has Payload tables, baseline its schema before applying this initial migration.
-5. Run `npm run dev`, open `http://localhost:3000/admin`, and upload a test image under **Media**. Check that it opens through Payload and appears in the Neon bucket.
+5. Provision the first platform admin from a trusted terminal: `npm run payload -- run scripts/provision-admin.ts ADMIN_EMAIL`. For a new account, supply `BOOTSTRAP_ADMIN_PASSWORD` as an environment variable for that command (at least 16 characters). For an existing account, the script adds the admin role without changing its password. Public first-user registration is disabled.
+6. Run `npm run dev` and sign in at `/admin`. Under **Storefront**, create a category and a product, then set the product to **Published** to show it at `/`. To attach an image, upload it under **Media** and explicitly mark it **Public**.
 
-The bucket stays private, but the app's existing Media read policy is public. Existing local uploads are not copied to Neon automatically.
+Keep the bucket private; Payload serves files through its upload access checks. Existing media becomes **Internal** on migration; only explicitly public files are visible to shoppers. Existing local files are not copied to Neon automatically. Existing users become staff without department assignments; provision a platform admin before exposing the migrated app.
 
 ## How it works
 
