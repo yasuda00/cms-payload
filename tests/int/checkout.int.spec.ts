@@ -52,7 +52,9 @@ it('prices a published variant on the server and records payment once after a va
       amount_total: 3000, currency: 'myr', livemode: false })
     expect((await start()).status).toBe(200)
     expect((await start()).status).toBe(200)
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ line_items: [{ quantity: 2,
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      success_url: 'http://localhost:3000/checkout/success?session={CHECKOUT_SESSION_ID}',
+      line_items: [{ quantity: 2,
       price_data: { currency: 'myr', unit_amount: 1500, product_data: { name: 'Shirt — Small' } } }] }),
     { idempotencyKey: `shop-test-${key}` })
     expect((await payload.count({ collection: 'orders', where })).totalDocs).toBe(1)

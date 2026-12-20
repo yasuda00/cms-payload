@@ -11,13 +11,14 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
 }) {
   const { attempt, email, amount, lines } = input
   const reference = `shop-${attempt}`
+  const successUrl = `${config.origin}/checkout/success?chip=${attempt}`
   const where = { provider: { equals: 'chip' }, mode: { equals: 'test' }, chipReference: { equals: reference } }
   const find = async () => (await payload.find({ collection: 'orders', where, limit: 1 })).docs[0]
   let order = await find()
   let purchase
   if (order) {
     if (order.amount !== amount || !isDeepStrictEqual(order.items, lines)) return fail('The cart changed. Update your cart before retrying.', 409)
-    if (order.status === 'paid') return Response.json({ url: `${config.origin}/cart?chip=${attempt}`, session: attempt })
+    if (order.status === 'paid') return Response.json({ url: successUrl, session: attempt })
     if (!isChipId(order.chipPurchaseId)) {
       return fail('CHIP checkout could not be confirmed. If this persists, contact the shop before retrying.', 409)
     }
@@ -45,7 +46,7 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
         products: lines.map(({ name, unitAmount, quantity }) => ({ name, price: unitAmount, quantity })) },
       due: Math.floor(Date.now() / 1000) + 30 * 60,
       payment_method_whitelist: allowed,
-      success_redirect: `${config.origin}/cart?chip=${attempt}`,
+      success_redirect: successUrl,
       failure_redirect: `${config.origin}/cart?chipRetry=1`, cancel_redirect: `${config.origin}/cart`,
       success_callback: `${config.origin}/api/chip/webhook`,
     })
@@ -56,10 +57,10 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
     await payload.update({ collection: 'orders', id: order.id, data: { chipPurchaseId: purchase.id } })
   }
   if (!matchesChipPurchase(purchase, config.brandId, amount, reference)) throw new Error('Unexpected CHIP purchase')
-  if (purchase.status === 'paid') return Response.json({ url: `${config.origin}/cart?chip=${attempt}`, session: attempt })
+  if (purchase.status === 'paid') return Response.json({ url: successUrl, session: attempt })
   if (['expired', 'cancelled'].includes(purchase.status)) return fail('CHIP checkout ended. Try again to open a new session.', 410)
   if (purchase.status === 'pending_execute') {
-    return Response.json({ url: `${config.origin}/cart?chip=${attempt}`, session: attempt })
+    return Response.json({ url: successUrl, session: attempt })
   }
   const url = chipCheckoutUrl(purchase.checkout_url)
   if (!url) throw new Error('Missing CHIP checkout URL')

@@ -4,6 +4,20 @@ export const CART_KEY = 'shop-cart-v1'
 export const CHECKOUT_KEY = 'shop-checkout-v1'
 export const SESSION_KEY = 'shop-session-v1'
 
+export function saveCart(items: CartItem[]) {
+  localStorage.removeItem(CHECKOUT_KEY)
+  localStorage.removeItem(`${CHECKOUT_KEY}-chip`)
+  localStorage.removeItem(SESSION_KEY)
+  localStorage.setItem(CART_KEY, JSON.stringify(items))
+  window.dispatchEvent(new Event('shop-cart'))
+}
+
+export function clearPaidCart(session: string) {
+  try {
+    if (localStorage.getItem(SESSION_KEY) === session) saveCart([])
+  } catch { /* The order is confirmed even if browser storage is unavailable. */ }
+}
+
 export type CartItem = {
   productId: number
   variantId: string | null

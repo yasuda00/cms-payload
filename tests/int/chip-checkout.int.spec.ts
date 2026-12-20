@@ -32,6 +32,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     expect(path).toBe('/api/v1/purchases/')
     expect(JSON.parse(String(init.body))).toMatchObject({ brand_id, reference,
       payment_method_whitelist: ['fpx', 'dnqr'], success_callback: `${origin}/api/chip/webhook`,
+      success_redirect: `${origin}/checkout/success?chip=${attempt}`,
       purchase: { products: [{ name: 'Shirt', price: 1500, quantity: 2 }] },
     })
     return Response.json(purchase, { status: 201 })
@@ -66,6 +67,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     expect((await Promise.all([deliver(), deliver()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
+    expect(await (await start()).json()).toEqual({ url: `${origin}/checkout/success?chip=${attempt}`, session: attempt })
     expect((await deliver()).status).toBe(204)
     expect(await order()).toEqual(paid)
   } finally {

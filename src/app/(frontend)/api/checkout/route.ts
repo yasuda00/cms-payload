@@ -73,7 +73,7 @@ export async function POST(request: Request) {
     if (!checkout) return error('Checkout is not configured.', 503)
     const session = await checkout.stripe.checkout.sessions.create({
       mode: 'payment', allowed_payment_method_types: ['card'], adaptive_pricing: { enabled: false },
-      success_url: `${checkout.origin}/cart?session={CHECKOUT_SESSION_ID}`,
+      success_url: `${checkout.origin}/checkout/success?session={CHECKOUT_SESSION_ID}`,
       cancel_url: `${checkout.origin}/cart`,
       line_items: lines.map(({ name, quantity, unitAmount }) => ({
         quantity, price_data: { currency, unit_amount: unitAmount, product_data: { name } },

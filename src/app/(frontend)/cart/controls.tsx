@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { CART_KEY, CHECKOUT_KEY, formatPrice, isCartItem, itemKey, MAX_LINES, MAX_QUANTITY, SESSION_KEY, type CartItem } from '@/shop/cart'
+import { CART_KEY, CHECKOUT_KEY, clearPaidCart, formatPrice, isCartItem, itemKey, MAX_LINES, MAX_QUANTITY, saveCart, SESSION_KEY, type CartItem } from '@/shop/cart'
 
 const subscribe = (change: () => void) => {
   window.addEventListener('shop-cart', change)
@@ -20,13 +20,6 @@ function readCart(): CartItem[] {
     const items: unknown = JSON.parse(snapshot())
     return Array.isArray(items) ? items.filter(isCartItem).slice(0, MAX_LINES) : []
   } catch { return [] }
-}
-function saveCart(items: CartItem[]) {
-  localStorage.removeItem(CHECKOUT_KEY)
-  localStorage.removeItem(`${CHECKOUT_KEY}-chip`)
-  localStorage.removeItem(SESSION_KEY)
-  localStorage.setItem(CART_KEY, JSON.stringify(items))
-  window.dispatchEvent(new Event('shop-cart'))
 }
 
 export function AddToCart({ items }: { items: CartItem[] }) {
@@ -77,9 +70,7 @@ export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
   useEffect(() => {
-    try {
-      if (paidSession && localStorage.getItem(SESSION_KEY) === paidSession) saveCart([])
-    } catch { /* The order is confirmed even if browser storage is unavailable. */ }
+    if (paidSession) clearPaidCart(paidSession)
   }, [paidSession])
 
   function update(key: string, quantity: number) {
