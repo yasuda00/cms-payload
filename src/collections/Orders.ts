@@ -7,8 +7,7 @@ export const Orders: CollectionConfig = {
   lockDocuments: false,
   admin: {
     group: 'Storefront',
-    useAsTitle: 'stripeSession',
-    defaultColumns: ['mode', 'status', 'amount', 'currency', 'createdAt'],
+    defaultColumns: ['id', 'provider', 'mode', 'status', 'amount', 'currency', 'createdAt'],
   },
   access: {
     read: isPlatformAdmin,
@@ -17,7 +16,10 @@ export const Orders: CollectionConfig = {
     delete: () => false,
   },
   fields: [
-    { name: 'stripeSession', type: 'text', required: true, unique: true },
+    { name: 'provider', type: 'select', required: true, defaultValue: 'stripe', options: ['stripe', 'chip'] },
+    { name: 'stripeSession', type: 'text', unique: true },
+    { name: 'chipReference', type: 'text', unique: true },
+    { name: 'chipPurchaseId', type: 'text', unique: true },
     { name: 'mode', type: 'select', required: true, options: ['test', 'live'], index: true },
     { name: 'status', type: 'select', required: true, options: ['pending', 'paid'], defaultValue: 'pending' },
     { name: 'amount', type: 'number', required: true },

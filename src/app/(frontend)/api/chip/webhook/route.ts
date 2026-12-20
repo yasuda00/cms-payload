@@ -19,14 +19,15 @@ export async function POST(request: Request) {
   }
   try {
     const payload = await getPayload({ config })
-    const { docs: [order] } = await payload.find({ collection: 'chip-orders', depth: 0, limit: 1,
-      where: { reference: { equals: purchase.reference } } })
+    const { docs: [order] } = await payload.find({ collection: 'orders', depth: 0, limit: 1,
+      where: { provider: { equals: 'chip' }, mode: { equals: 'test' }, chipReference: { equals: purchase.reference } } })
     if (!order) return new Response(null, { status: 204 })
-    if (!order.purchaseId) return new Response(null, { status: 503 })
-    if (order.purchaseId !== purchase.id || !matchesChipPurchase(purchase, chip.brandId, order.amount, order.reference)) {
+    if (!order.chipPurchaseId) return new Response(null, { status: 503 })
+    if (order.currency !== 'myr' || order.chipPurchaseId !== purchase.id ||
+        !matchesChipPurchase(purchase, chip.brandId, order.amount, purchase.reference)) {
       return new Response(null, { status: 400 })
     }
-    await payload.db.updateOne({ collection: 'chip-orders', options: { atomic: true },
+    await payload.db.updateOne({ collection: 'orders', options: { atomic: true },
       where: { id: { equals: order.id }, status: { equals: 'pending' } },
       data: { status: 'paid', updatedAt: new Date().toISOString() },
     })

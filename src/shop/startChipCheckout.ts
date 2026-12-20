@@ -11,18 +11,18 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
 }) {
   const { attempt, email, amount, lines } = input
   const reference = `shop-${attempt}`
-  const where = { reference: { equals: reference } }
-  const find = async () => (await payload.find({ collection: 'chip-orders', where, limit: 1 })).docs[0]
+  const where = { provider: { equals: 'chip' }, mode: { equals: 'test' }, chipReference: { equals: reference } }
+  const find = async () => (await payload.find({ collection: 'orders', where, limit: 1 })).docs[0]
   let order = await find()
   let purchase
   if (order) {
     if (order.amount !== amount || !isDeepStrictEqual(order.items, lines)) return fail('The cart changed. Update your cart before retrying.', 409)
     if (order.status === 'paid') return Response.json({ url: `${config.origin}/cart?chip=${attempt}`, session: attempt })
-    if (!isChipId(order.purchaseId)) {
+    if (!isChipId(order.chipPurchaseId)) {
       return fail('CHIP checkout could not be confirmed. If this persists, contact the shop before retrying.', 409)
     }
-    purchase = await chipRequest(config, `/purchases/${order.purchaseId}/`)
-    if (purchase?.id !== order.purchaseId) throw new Error('CHIP purchase ID did not match')
+    purchase = await chipRequest(config, `/purchases/${order.chipPurchaseId}/`)
+    if (purchase?.id !== order.chipPurchaseId) throw new Error('CHIP purchase ID did not match')
   } else {
     const params = new URLSearchParams({ brand_id: config.brandId, currency: 'MYR', amount: String(amount) })
     const methods = (await chipRequest(config, `/payment_methods/?${params}`))?.available_payment_methods
@@ -32,7 +32,9 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
     if (!allowed.length) return fail('FPX and DuitNow QR are unavailable for this amount.', 422)
     try {
       // Claim the attempt before creating a purchase; CHIP does not document create idempotency.
-      order = await payload.create({ collection: 'chip-orders', data: { reference, amount, items: lines, status: 'pending' } })
+      order = await payload.create({ collection: 'orders', data: {
+        provider: 'chip', mode: 'test', currency: 'myr', chipReference: reference, amount, items: lines, status: 'pending',
+      } })
     } catch (cause) {
       if (await find()) return fail('CHIP checkout is already starting. Try again shortly.', 409)
       throw cause
@@ -51,7 +53,7 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
         purchase.status !== 'created' || !chipCheckoutUrl(purchase.checkout_url)) {
       throw new Error('Unexpected CHIP purchase')
     }
-    await payload.update({ collection: 'chip-orders', id: order.id, data: { purchaseId: purchase.id } })
+    await payload.update({ collection: 'orders', id: order.id, data: { chipPurchaseId: purchase.id } })
   }
   if (!matchesChipPurchase(purchase, config.brandId, amount, reference)) throw new Error('Unexpected CHIP purchase')
   if (purchase.status === 'paid') return Response.json({ url: `${config.origin}/cart?chip=${attempt}`, session: attempt })

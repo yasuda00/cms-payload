@@ -15,14 +15,14 @@ export default async function CartPage({ searchParams }: { searchParams: Promise
   const stripeReturned = mode && typeof session === 'string' && /^cs_(test|live)_[a-zA-Z0-9]{1,200}$/.test(session)
   if (chipReturned) {
     const payload = await getPayload({ config })
-    const { totalDocs } = await payload.count({ collection: 'chip-orders', where: {
-      reference: { equals: `shop-${chip}` }, status: { equals: 'paid' },
+    const { totalDocs } = await payload.count({ collection: 'orders', where: {
+      provider: { equals: 'chip' }, mode: { equals: 'test' }, chipReference: { equals: `shop-${chip}` }, status: { equals: 'paid' },
     } })
     if (totalDocs === 1) paidSession = chip
   } else if (stripeReturned) {
     const payload = await getPayload({ config })
     const { totalDocs } = await payload.count({ collection: 'orders', where: {
-      stripeSession: { equals: session }, mode: { equals: mode }, status: { equals: 'paid' },
+      provider: { equals: 'stripe' }, stripeSession: { equals: session }, mode: { equals: mode }, status: { equals: 'paid' },
     } })
     if (totalDocs === 1) paidSession = session
   }

@@ -37,8 +37,8 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     return Response.json(purchase, { status: 201 })
   })
   vi.stubGlobal('fetch', transport)
-  const where = { reference: { equals: reference } }
-  const order = async () => (await payload.find({ collection: 'chip-orders', where })).docs[0]
+  const where = { chipReference: { equals: reference } }
+  const order = async () => (await payload.find({ collection: 'orders', where })).docs[0]
   const start = (price = 1500) => checkout(new Request(`${origin}/api/checkout`, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ provider: 'chip', attempt, email: 'buyer@example.com', items: [
@@ -62,7 +62,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     expect((await deliver({}, false)).status).toBe(400)
     expect((await deliver({ is_test: false })).status).toBe(400)
     expect((await deliver({ purchase: { total: 1, currency: 'MYR' } })).status).toBe(400)
-    expect((await order()).status).toBe('pending')
+    expect(await order()).toMatchObject({ provider: 'chip', status: 'pending', mode: 'test', currency: 'myr', chipPurchaseId: id })
     expect((await Promise.all([deliver(), deliver()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
@@ -71,7 +71,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
   } finally {
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
-    await payload.delete({ collection: 'chip-orders', where })
+    await payload.delete({ collection: 'orders', where })
     await payload.delete({ collection: 'products', id: product.id })
     await payload.delete({ collection: 'categories', id: category.id })
   }

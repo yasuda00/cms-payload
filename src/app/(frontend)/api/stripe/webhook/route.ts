@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   try {
     const payload = await getPayload({ config })
     const { docs: [order] } = await payload.find({ collection: 'orders', depth: 0, limit: 1,
-      where: { stripeSession: { equals: session.id } } })
+      where: { provider: { equals: 'stripe' }, stripeSession: { equals: session.id } } })
     if (!order) return new Response(null, { status: 204 }) // Not a session exposed by this shop.
     if (order.mode !== checkout.mode || order.amount !== session.amount_total || order.currency !== session.currency) {
       return new Response(null, { status: 400 })

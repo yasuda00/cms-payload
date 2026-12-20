@@ -84,11 +84,11 @@ export async function POST(request: Request) {
         session.amount_total !== amount || session.currency !== currency) {
       return error('Checkout could not be started. Check your cart and try again.', 502)
     }
-    const where = { stripeSession: { equals: session.id } }
+    const where = { provider: { equals: 'stripe' }, stripeSession: { equals: session.id } }
     try {
       if (!(await payload.count({ collection: 'orders', where })).totalDocs) {
         await payload.create({ collection: 'orders', data: {
-          stripeSession: session.id, mode: checkout.mode, status: 'pending', amount, currency, items: lines,
+          provider: 'stripe', stripeSession: session.id, mode: checkout.mode, status: 'pending', amount, currency, items: lines,
         } })
       }
     } catch (cause) {
