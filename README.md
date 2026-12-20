@@ -23,6 +23,14 @@ The cart is shared across shopping sections and persists in the same browser. Ch
 
 For live cutover, use commercial-eligible hosting and activate your Stripe account. On Vercel **Production** only, switch to `STRIPE_MODE=live`, a live API key, and the signing secret for a separately registered live webhook, then redeploy. Keep local and Preview environments on test credentials. Test and live orders are stored with distinct mode values and never confirm against one another.
 
+## CHIP Collect test checkout
+
+1. Apply the CHIP orders migration using `npm run payload -- migrate` with a backed-up database and its direct connection. Existing Stripe orders are unchanged.
+2. In the [CHIP merchant portal](https://portal.chip-in.asia/collect), turn on **Test Mode** and copy the secret key and Brand ID into `CHIP_TEST_SECRET_KEY` and `CHIP_BRAND_ID`. Set `CHIP_PUBLIC_KEY` to the test account's **purchase success callback** verification key (returned as a JSON-encoded PEM string by CHIP's [`GET /public_key/`](https://docs.chip-in.asia/chip-collect/overview/webhook-signatures)). Set `SHOP_URL` to the public HTTPS storefront origin, without a path or explicit port. Keep credentials out of Git. A local test needs an HTTPS tunnel reachable by CHIP.
+3. Add a published MYR product, enter a test email in the cart, and pay via CHIP's hosted page. The allowlist is limited to FPX and DuitNow QR; availability depends on the test brand and order amount. Confirm the order reaches **Paid** in Payload’s **Chip Orders** collection. No portal webhook registration is needed: each purchase points its signed success callback at `/api/chip/webhook`. If the browser returns first, refresh the cart for confirmation. Failure or cancellation keeps the cart.
+
+CHIP is sandbox-only. Leave its credentials unset to keep it disabled, and do not supply a live key. Stripe remains a separate card option.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

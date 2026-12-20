@@ -3,14 +3,13 @@ import { getPayload } from 'payload'
 import config from '@/payload.config'
 import { isCartItem, itemKey, MAX_LINES, type CartItem } from '@/shop/cart'
 import { checkoutConfig } from '@/shop/stripe'
+import { chipConfig, isChipId } from '@/shop/chip'
+import { startChipCheckout } from '@/shop/startChipCheckout'
 
 const error = (message: string, status: number) => Response.json({ error: message }, { status })
 
 export async function POST(request: Request) {
-  const checkout = checkoutConfig()
-  if (!checkout) return error('Checkout is not configured.', 503)
-  if (request.headers.get('origin') !== checkout.origin ||
-      request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
+  if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
     return error('Invalid checkout request.', 403)
   }
   const body = await request.text()
@@ -18,10 +17,20 @@ export async function POST(request: Request) {
   const input = (() => { try { return JSON.parse(body) } catch { return null } })()
   const items: CartItem[] = input?.items
   const attempt = input?.attempt
+  const provider = input?.provider ?? 'stripe'
+  if (provider !== 'stripe' && provider !== 'chip') return error('Invalid payment provider.', 400)
+  const checkout = provider === 'stripe' ? checkoutConfig() : null
+  const chip = provider === 'chip' ? chipConfig() : null
+  if (!checkout && !chip) return error('Checkout is not configured.', 503)
+  if (request.headers.get('origin') !== (checkout ?? chip)?.origin) return error('Invalid checkout request.', 403)
   if (typeof attempt !== 'string' || !/^[a-f0-9-]{36}$/.test(attempt) ||
       !Array.isArray(items) || items.length === 0 || items.length > MAX_LINES ||
       !items.every(isCartItem) || new Set(items.map(itemKey)).size !== items.length) {
     return error('Invalid cart.', 400)
+  }
+  const email = typeof input?.email === 'string' ? input.email.trim() : ''
+  if (chip && (!isChipId(attempt) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return error('Enter a valid email address for CHIP checkout.', 400)
   }
 
   try {
@@ -57,6 +66,11 @@ export async function POST(request: Request) {
       return error('Checkout requires a positive total in one currency.', 400)
     }
 
+    if (chip) {
+      if (currency !== 'myr') return error('CHIP checkout is available for MYR carts only.', 400)
+      return await startChipCheckout(payload, chip, { attempt, email, amount, lines })
+    }
+    if (!checkout) return error('Checkout is not configured.', 503)
     const session = await checkout.stripe.checkout.sessions.create({
       mode: 'payment', allowed_payment_method_types: ['card'], adaptive_pricing: { enabled: false },
       success_url: `${checkout.origin}/cart?session={CHECKOUT_SESSION_ID}`,

@@ -23,6 +23,7 @@ function readCart(): CartItem[] {
 }
 function saveCart(items: CartItem[]) {
   localStorage.removeItem(CHECKOUT_KEY)
+  localStorage.removeItem(`${CHECKOUT_KEY}-chip`)
   localStorage.removeItem(SESSION_KEY)
   localStorage.setItem(CART_KEY, JSON.stringify(items))
   window.dispatchEvent(new Event('shop-cart'))
@@ -63,8 +64,8 @@ export function AddToCart({ items }: { items: CartItem[] }) {
   </div>
 }
 
-export function Cart({ mode, paidSession, awaitingPayment }: {
-  mode?: 'test' | 'live'; paidSession?: string; awaitingPayment: boolean
+export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
+  mode?: 'test' | 'live'; chipEnabled: boolean; paidSession?: string; awaitingPayment: boolean
 }) {
   const raw = useSyncExternalStore(subscribe, snapshot, serverSnapshot)
   let items: CartItem[] = []
@@ -74,6 +75,7 @@ export function Cart({ mode, paidSession, awaitingPayment }: {
   } catch { /* A damaged cart is treated as empty. */ }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [email, setEmail] = useState('')
   useEffect(() => {
     try {
       if (paidSession && localStorage.getItem(SESSION_KEY) === paidSession) saveCart([])
@@ -86,19 +88,20 @@ export function Cart({ mode, paidSession, awaitingPayment }: {
     catch { setError('This browser could not save your cart.') }
   }
 
-  async function checkout() {
+  async function checkout(provider: 'stripe' | 'chip') {
     setBusy(true)
     setError('')
     try {
-      const saved = localStorage.getItem(CHECKOUT_KEY)
+      const key = provider === 'chip' ? `${CHECKOUT_KEY}-chip` : CHECKOUT_KEY
+      const saved = localStorage.getItem(key)
       const attempt = saved || crypto.randomUUID()
-      localStorage.setItem(CHECKOUT_KEY, attempt)
+      localStorage.setItem(key, attempt)
       const response = await fetch('/api/checkout', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, attempt }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, attempt, provider, ...(provider === 'chip' ? { email } : {}) }),
       })
       const result = await response.json()
       if (!response.ok) {
-        if (response.status === 410) localStorage.removeItem(CHECKOUT_KEY)
+        if (response.status === 410) localStorage.removeItem(key)
         setError(result.error ?? 'Checkout is unavailable.')
         setBusy(false)
         return
@@ -112,6 +115,7 @@ export function Cart({ mode, paidSession, awaitingPayment }: {
   }
 
   if (!items.length) return <p>Your cart is empty.</p>
+  const chipAvailable = chipEnabled && items[0].currency === 'MYR'
   return <>
     <ul className="cart-lines">{items.map(item => <li key={itemKey(item)}>
       <strong>{item.name}</strong> — {formatPrice(item.price, item.currency)} each
@@ -123,8 +127,15 @@ export function Cart({ mode, paidSession, awaitingPayment }: {
       </div>
     </li>)}</ul>
     <p>Total: <strong>{formatPrice(items.reduce((sum, item) => sum + item.price * item.quantity, 0), items[0].currency)}</strong></p>
-    {!mode ? <p>Checkout is not available yet.</p> : <button type="button" disabled={busy || awaitingPayment}
-      onClick={checkout}>{busy ? 'Opening Stripe…' : mode === 'test' ? 'Checkout (test mode)' : 'Checkout'}</button>}
+    {!mode && !chipAvailable && <p>Checkout is not available for this cart.</p>}
+    {mode && <button type="button" disabled={busy || awaitingPayment}
+      onClick={() => checkout('stripe')}>Pay by card with Stripe{mode === 'test' ? ' (test mode)' : ''}</button>}
+    {chipAvailable && <form className="cart-actions" onSubmit={event => { event.preventDefault(); void checkout('chip') }}>
+      <label>Email for CHIP <input type="email" autoComplete="email" required maxLength={254}
+        value={email} onChange={event => setEmail(event.target.value)} disabled={busy || awaitingPayment} /></label>
+      <button type="submit" disabled={busy || awaitingPayment}>Pay via FPX or DuitNow QR (test mode)</button>
+    </form>}
+    {busy && <p role="status">Opening checkout…</p>}
     <p role="alert">{error}</p>
   </>
 }

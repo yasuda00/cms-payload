@@ -72,6 +72,7 @@ export interface Config {
     categories: Category;
     products: Product;
     orders: Order;
+    'chip-orders': ChipOrder;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -84,6 +85,7 @@ export interface Config {
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     products: ProductsSelect<false> | ProductsSelect<true>;
     orders: OrdersSelect<false> | OrdersSelect<true>;
+    'chip-orders': ChipOrdersSelect<false> | ChipOrdersSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -225,6 +227,28 @@ export interface Order {
   status: 'pending' | 'paid';
   amount: number;
   currency: string;
+  items:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "chip-orders".
+ */
+export interface ChipOrder {
+  id: number;
+  reference: string;
+  purchaseId?: string | null;
+  status: 'pending' | 'paid';
+  amount: number;
   items:
     | {
         [k: string]: unknown;
@@ -410,6 +434,19 @@ export interface OrdersSelect<T extends boolean = true> {
   status?: T;
   amount?: T;
   currency?: T;
+  items?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "chip-orders_select".
+ */
+export interface ChipOrdersSelect<T extends boolean = true> {
+  reference?: T;
+  purchaseId?: T;
+  status?: T;
+  amount?: T;
   items?: T;
   updatedAt?: T;
   createdAt?: T;
