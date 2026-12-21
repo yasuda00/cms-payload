@@ -10,6 +10,7 @@ export function PaymentStatus({ id, provider, mode }: {
 }) {
   const [status, setStatus] = useState<'checking' | 'waiting' | 'confirmed'>('checking')
   const [retry, setRetry] = useState(0)
+  const [tracking, setTracking] = useState<string>()
 
   useEffect(() => {
     const request = new AbortController()
@@ -24,9 +25,15 @@ export function PaymentStatus({ id, provider, mode }: {
     async function check() {
       try {
         const response = await fetch(`/api/checkout/status?${query}`, { signal: request.signal, cache: 'no-store' })
-        if (response.ok && (await response.json()).confirmed === true && !request.signal.aborted) {
+        const result = response.ok ? await response.json() : null
+        if (result?.confirmed === true && !request.signal.aborted) {
           clearTimeout(deadline)
           clearPaidCart(id)
+          const path = typeof result.tracking === 'string' && result.tracking.startsWith('/orders/')
+            ? URL.parse(result.tracking, window.location.origin) : null
+          if (path?.origin === window.location.origin && path.pathname.startsWith('/orders/')) {
+            setTracking(`${path.pathname}${path.search}${path.hash}`)
+          }
           setStatus('confirmed')
           return
         }
@@ -49,6 +56,9 @@ export function PaymentStatus({ id, provider, mode }: {
       setStatus('checking')
       setRetry(value => value + 1)
     }}>Check again</button>}
-    {status === 'confirmed' && <Link href="/">Back to shop</Link>}
+    {status === 'confirmed' && <nav aria-label="Next steps">
+      {tracking && <a href={tracking} referrerPolicy="no-referrer">Track your order</a>}
+      <Link href="/">Back to shop</Link>
+    </nav>}
   </>
 }

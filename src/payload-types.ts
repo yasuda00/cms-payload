@@ -206,10 +206,34 @@ export interface Product {
   price: number;
   category: number | Category;
   image?: (number | null) | Media;
+  /**
+   * Private shipping measurements for one unit: weight (kg), length, width and height (cm).
+   */
+  packing?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   variants?:
     | {
         name: string;
         sku: string;
+        /**
+         * Private shipping measurements for one unit: weight (kg), length, width and height (cm).
+         */
+        packing?:
+          | {
+              [k: string]: unknown;
+            }
+          | unknown[]
+          | string
+          | number
+          | boolean
+          | null;
         price?: number | null;
         inventory: number;
         id?: string | null;
@@ -243,6 +267,15 @@ export interface Order {
     | boolean
     | null;
   deliveryAddress?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
+  shippingPlan?:
     | {
         [k: string]: unknown;
       }
@@ -444,11 +477,13 @@ export interface ProductsSelect<T extends boolean = true> {
   price?: T;
   category?: T;
   image?: T;
+  packing?: T;
   variants?:
     | T
     | {
         name?: T;
         sku?: T;
+        packing?: T;
         price?: T;
         inventory?: T;
         id?: T;
@@ -472,6 +507,7 @@ export interface OrdersSelect<T extends boolean = true> {
   fulfilledAt?: T;
   easyParcel?: T;
   deliveryAddress?: T;
+  shippingPlan?: T;
   fulfilledBy?: T;
   amount?: T;
   currency?: T;

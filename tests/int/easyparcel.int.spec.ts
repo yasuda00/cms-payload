@@ -65,7 +65,8 @@ it('quotes from the provider envelope, claims only one booking, and updates an i
       expect(await updateShipping(payload, operator, id, quote)).toBe('quoted')
       const state = await get(id, mode)
       expect(state?.stage === 'quoted' && state.draft.rates).toEqual([{ service: 'EP-CS096', name: 'Aramex pickup', price: 10.84, date: malaysiaDate() }])
-      return form({ command: 'book', quote: state!.key, service: 'EP-CS096' })
+      if (state?.stage !== 'quoted') throw new Error('Expected a legacy quote')
+      return form({ command: 'book', quote: state.key, service: 'EP-CS096' })
     }
     const choose = await quoteOrder(order.id)
     expect((await Promise.all([1, 2].map(() => updateShipping(payload, operator, order.id, choose)))).sort()).toEqual(['booked', 'stale'])

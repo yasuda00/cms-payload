@@ -3,19 +3,22 @@ import type { Payload } from 'payload'
 import { chipCheckoutUrl, chipRequest, isChipId, matchesChipPurchase, type ChipConfig } from './chip'
 import { attachCheckout, reserveOrder, settleOrder, type OrderLine } from './inventory'
 import type { DeliveryAddress } from './deliveryAddress'
+import type { ShippingPlan } from './shippingPlan'
 
 const fail = (error: string, status: number) => Response.json({ error }, { status })
 
 export async function startChipCheckout(payload: Payload, config: ChipConfig, input: {
   attempt: string; email: string; amount: number; lines: OrderLine[]; deliveryAddress: DeliveryAddress
+  shippingPlan?: ShippingPlan; shippingQuoteExpired?: boolean; paymentLines?: Pick<OrderLine, 'name' | 'quantity' | 'unitAmount'>[]
 }) {
-  const { attempt, email, amount, lines, deliveryAddress } = input
+  const { attempt, email, amount, lines, deliveryAddress, shippingPlan, shippingQuoteExpired, paymentLines = lines } = input
   const reference = `shop-${attempt}`
   const successUrl = `${config.origin}/checkout/success?chip=${attempt}`
   const due = Math.floor(Date.now() / 1000) + 30 * 60
   const reserved = await reserveOrder(payload, {
-    attempt, provider: 'chip', mode: 'test', amount, currency: 'myr', lines, deliveryAddress, expiresAt: new Date(due * 1000),
+    attempt, provider: 'chip', mode: 'test', amount, currency: 'myr', lines, deliveryAddress, shippingPlan, shippingQuoteExpired, expiresAt: new Date(due * 1000),
   })
+  if (reserved.quoteExpired) return fail('Shipping quote expired. Get a new quote before paying.', 422)
   if (reserved.conflict) return fail('The cart changed. Update your cart before retrying.', 409)
   const { order, created } = reserved
   const ended = () => fail('CHIP checkout ended. Try again to open a new session.', 410)
@@ -49,7 +52,7 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
     purchase = await chipRequest(config, '/purchases/', {
       brand_id: config.brandId, reference, client: { email },
       purchase: { currency: 'MYR', due_strict: true,
-        products: lines.map(({ name, unitAmount, quantity }) => ({ name, price: unitAmount, quantity })) },
+        products: paymentLines.map(({ name, unitAmount, quantity }) => ({ name, price: unitAmount, quantity })) },
       due, payment_method_whitelist: allowed,
       success_redirect: successUrl,
       failure_redirect: `${config.origin}/cart?chipRetry=1`, cancel_redirect: `${config.origin}/cart`,

@@ -65,6 +65,14 @@ Live mode exposes paid live orders in the staff queue. EasyParcel supports domes
 
 If a booking is unconfirmed, look it up in the matching EasyParcel account by the reference shown. The app blocks duplicate submissions and does not retry an uncertain booking or mark that order fulfilled. The read-only EasyParcel MCP is used to verify provider behavior in development, not to book shipments or provide runtime credentials.
 
+### Quoted shipping demo
+
+Leave `SHOPPER_SHIPPING_QUOTES` unset or `false` to keep the existing checkout. To run the demo, use an isolated database and EasyParcel sandbox, check `npm run payload -- migrate:status`, then run `npm run payload -- migrate` with the direct database connection. Set `SHOPPER_SHIPPING_QUOTES=true`, configure the test payment providers, and redeploy the demo environment. The shopper quote flow is sandbox-only. Apply a host rate limit to `POST /api/checkout/quote` as well as `POST /api/checkout` before making it public.
+
+- In **Storefront → Products**, fill **Packing** with `weight` (kg), `length`, `width`, and `height` (cm) for a product without variants, or for **each** shippable variant. Measure the item as it goes into the carton, including any protective wrapping.
+- Set `SHIPPING_CARTONS` to a JSON array. Each entry has `name`, `inner` and `outer` (each with `length`, `width`, `height` in cm), `tareWeight` (kg, including any packing material), and `maxWeight` (kg, total packed weight). Use your measured cartons, not sample rates or dimensions. The packer uses floor rows without stacking. It uses outer dimensions for quotes and refuses orders it cannot pack into ten or fewer cartons.
+- Try a mixed MYR cart that fits one carton and one that takes two. Enter synthetic delivery details, choose a quoted courier, and verify the provider total includes delivery. Save the private **Track order** link on the confirmed payment page. In **Store Operations**, verify the packed measurements, get fresh rates, and explicitly book each parcel using the sandbox. Refresh tracking in staff and reload the guest link. The link shows only confirmed payment and verified courier information; label creation alone does not imply that the parcel is in transit. Differences at booking do not add to the paid customer total.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

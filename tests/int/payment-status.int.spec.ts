@@ -6,8 +6,8 @@ import { GET } from '@/app/(frontend)/api/checkout/status/route'
 import { PaymentStatus } from '@/app/(frontend)/checkout/success/paymentStatus'
 import { CART_KEY, SESSION_KEY } from '@/shop/cart'
 
-const { count } = vi.hoisted(() => ({ count: vi.fn() }))
-vi.mock('payload', () => ({ getPayload: async () => ({ count }) }))
+const { count, query } = vi.hoisted(() => ({ count: vi.fn(), query: vi.fn() }))
+vi.mock('payload', () => ({ getPayload: async () => ({ count, db: { pool: { query } } }) }))
 vi.mock('@/payload.config', () => ({ default: {} }))
 vi.mock('@/shop/stripe', () => ({ checkoutConfig: () => ({ mode: 'test' }) }))
 vi.mock('@/shop/chip', async (original) => ({
@@ -33,6 +33,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   count.mockReset()
+  query.mockReset().mockResolvedValue({ rows: [] })
   localStorage.clear()
 })
 
@@ -48,6 +49,15 @@ it.each([
   expect(count).toHaveBeenCalledWith({ collection: 'orders', overrideAccess: true, where: {
     provider: { equals: provider }, status: { equals: 'paid' }, mode: { equals: 'test' }, ...id,
   } })
+})
+
+it('returns a private tracking link only after verified payment', async () => {
+  const token = 'b8aec223-df25-4cc5-8be1-6af777bdcaef'
+  count.mockResolvedValueOnce({ totalDocs: 0 }).mockResolvedValueOnce({ totalDocs: 1 })
+  query.mockResolvedValueOnce({ rows: [{ token }] })
+  expect(await (await GET(request(`session=${stripe}`))).json()).toEqual({ confirmed: false })
+  expect(query).not.toHaveBeenCalled()
+  expect(await (await GET(request(`session=${stripe}`))).json()).toEqual({ confirmed: true, tracking: `/orders/${token}` })
 })
 
 it.each(['session=cs_live_fixture', `session=${stripe}&session=${stripe}`, `session=${stripe}&chip=${chip}`])(

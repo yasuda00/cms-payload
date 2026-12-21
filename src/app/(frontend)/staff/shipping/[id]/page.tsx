@@ -2,11 +2,15 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { shippingStates } from '@/shop/deliveryAddress'
 import { contact, easyParcelConfig } from '@/staff/easyparcel'
-import { malaysiaDate, shippingOrder, updateShipping } from '@/staff/shipping'
+import { malaysiaDate, parcelMeasurements, shippingOrder, updateShipping } from '@/staff/shipping'
+import { shipmentLabelUrl } from '@/staff/shippingState'
 import { staffSession } from '@/staff/session'
 
 const messages: Record<string, string> = {
   quoted: 'Rates updated. Choose a courier below to book.',
+  verified: 'Measurements verified with the original courier. Review the new rate before booking.',
+  replacement: 'The original courier is unavailable. Review the available replacements before booking.',
+  account: 'The paid plan or saved shipment does not match the configured EasyParcel account. Do not rebook.',
   invalid: 'Check the recipient, parcel measurements, and pickup date.',
   stale: 'This request is no longer current. Reload and review the order before trying again.',
   error: 'EasyParcel is unavailable or rejected the request.',
@@ -36,6 +40,10 @@ export default async function ShippingPage({ params, searchParams }: {
   if (!order) notFound()
   const live = config.mode === 'live'
   const current = order.easy_parcel
+  const plan = order.shipping_plan
+  const planEnabled = plan?.account === config.account && (!current || (current.stage === 'packaged' &&
+    current.account === config.account && current.parcels.length === plan.parcels.length))
+  const today = malaysiaDate()
   const draft = current?.stage === 'quoted' ? current.draft : undefined
   const receiver = draft?.receiver ?? (order.delivery_address ? contact(order.delivery_address) : null)
   const activeQuote = current?.stage === 'quoted' && current.account === config.account && current.expires > Date.now()
@@ -48,7 +56,58 @@ export default async function ShippingPage({ params, searchParams }: {
     <p>{live ? 'Live shipping. Booking charges the live EasyParcel account and creates a real shipment.' :
       'Sandbox only. Use sample contact details, not real customer information.'}</p>
     {message && <p role="status">{message}</p>}
-    {current?.stage === 'booked' ? <section>
+    {plan ? <section>
+      <h2>Paid shipping plan</h2>
+      <p>{plan.parcels.length} parcel(s). Requoting and booking do not charge the customer again.</p>
+      {receiver && <p>Deliver to {receiver.name}, {receiver.address_1}{receiver.address_2 && `, ${receiver.address_2}`}, {receiver.postcode} {receiver.city}, {receiver.subdivision_code} · +60{receiver.phone_number}</p>}
+      {!receiver && <p>No valid paid delivery address. Booking is blocked.</p>}
+      {!planEnabled && <p>{messages.account}</p>}
+      {plan.parcels.map((planned, index) => {
+        const state = current?.stage === 'packaged' ? current.parcels[index] : null
+        const parcel = state?.parcel ?? planned.parcel
+        const rate = state?.stage === 'quoted' ? state.draft.rates.find(r => r.service === planned.rate.service) : undefined
+        const quotedDate = state?.stage === 'quoted' ? state.draft.rates[0]?.date ?? planned.rate.date : planned.rate.date
+        const quoteActive = state?.stage === 'quoted' && state.expires > Date.now() && quotedDate >= today
+        const labelUrl = state?.stage === 'booked' ? shipmentLabelUrl(state.result.labelUrl) : null
+        const target = <><input type="hidden" name="parcel" value={index} /><input type="hidden" name="quote" value={state?.key ?? ''} /></>
+        return <section key={index}>
+          <h3>Parcel {index + 1} · {planned.carton}</h3>
+          <p>Paid courier: {planned.rate.name} · RM {planned.rate.price.toFixed(2)} · {planned.rate.date}</p>
+          <p>{parcel.weight} kg · {parcel.length} × {parcel.width} × {parcel.height} cm</p>
+          {state?.stage === 'booked' ? <>
+            <p>Booked with {state.service} · EasyParcel order: {state.result.order} · Shipment: {state.result.shipment}</p>
+            <p>Tracking number: {state.result.awb || 'Not assigned yet'}{state.result.status && ` · ${state.result.status}`}</p>
+            {labelUrl && <p><a href={labelUrl} rel="noreferrer">Shipping label</a></p>}
+            {planEnabled && <form action={action}>{target}<button name="command" value="refresh">Refresh tracking</button></form>}
+          </> : state?.stage === 'submitting' ? <p>
+            Booking not confirmed. Look up reference {state.key} in the matching EasyParcel account. Do not rebook this parcel.
+          </p> : planEnabled && receiver && !order.fulfilled_at && <>
+            <form action={action} className="staff-form">
+              {target}
+              <label>Pickup date <input name="date" type="date" min={today} defaultValue={quotedDate < today ? today : quotedDate} required /></label>
+              {parcelMeasurements.map(key => <label key={key}>
+                {key[0].toUpperCase() + key.slice(1)} ({key === 'weight' ? 'kg' : 'cm'})
+                <input name={key} type="number" min="0.001" max="9999.999" step="0.001" defaultValue={parcel[key]} required />
+              </label>)}
+              <button name="command" value="quote">Verify measurements and get rate</button>
+            </form>
+            {quoteActive && (state.draft.rates.length ? <form action={action} className="staff-form">
+              {target}
+              {rate ? <>
+                <input type="hidden" name="service" value={rate.service} />
+                <p>Verified rate: {rate.name} · RM {rate.price.toFixed(2)} · {rate.date}</p>
+              </> : <label>Original courier unavailable. Choose a replacement <select name="service" required defaultValue="">
+                <option value="" disabled>Choose a courier</option>
+                {state.draft.rates.map(r => <option key={r.service} value={r.service}>{r.name} · RM {r.price.toFixed(2)} · {r.date}</option>)}
+              </select></label>}
+              <button name="command" value="book">Book {live ? 'live' : 'sandbox'} parcel {index + 1}</button>
+            </form> : <p>No eligible pickup service. Try another pickup date.</p>)}
+            {state?.stage === 'quoted' && !quoteActive && <p>The rate expired. Verify measurements again before booking.</p>}
+          </>}
+        </section>
+      })}
+      {order.fulfilled_at ? <p>This order is already fulfilled.</p> : <p>Fulfillment requires a confirmed booking for every parcel.</p>}
+    </section> : current?.stage === 'packaged' ? <p>{messages.account}</p> : current?.stage === 'booked' ? <section>
       <h2>{current.service}</h2>
       <p>EasyParcel order: {current.result.order} · Shipment: {current.result.shipment}</p>
       <p>Tracking number: {current.result.awb || 'Not assigned yet'}{current.result.status && ` · ${current.result.status}`}</p>

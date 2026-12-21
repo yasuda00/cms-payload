@@ -1,12 +1,15 @@
 import { getPayload } from 'payload'
 
 import config from '@/payload.config'
-import { isCartItem, itemKey, MAX_LINES, type CartItem } from '@/shop/cart'
+import { checkoutItems, checkoutLines, CheckoutInputError } from '@/shop/checkoutLines'
+import { shopperShippingEnabled } from '@/shop/shippingEnabled'
+import { verifyShippingQuote } from '@/shop/shippingQuote'
+import { easyParcelConfig } from '@/staff/easyparcel'
 import { parseDeliveryAddress } from '@/shop/deliveryAddress'
 import { checkoutConfig } from '@/shop/stripe'
 import { chipConfig, isChipId } from '@/shop/chip'
 import { startChipCheckout } from '@/shop/startChipCheckout'
-import { attachCheckout, InventoryUnavailable, reserveOrder, settleOrder, type OrderLine } from '@/shop/inventory'
+import { attachCheckout, InventoryUnavailable, reserveOrder, settleOrder } from '@/shop/inventory'
 
 const error = (message: string, status: number) => Response.json({ error: message }, { status })
 
@@ -17,7 +20,7 @@ export async function POST(request: Request) {
   const body = await request.text()
   if (body.length > 16_384) return error('Cart is too large.', 413)
   const input = (() => { try { return JSON.parse(body) } catch { return null } })()
-  const items: CartItem[] = input?.items
+  const items: unknown = input?.items
   const attempt = input?.attempt
   const provider = input?.provider ?? 'stripe'
   if (provider !== 'stripe' && provider !== 'chip') return error('Invalid payment provider.', 400)
@@ -26,8 +29,7 @@ export async function POST(request: Request) {
   if (!checkout && !chip) return error('Checkout is not configured.', 503)
   if (request.headers.get('origin') !== (checkout ?? chip)?.origin) return error('Invalid checkout request.', 403)
   if (!isChipId(attempt) || attempt !== attempt.toLowerCase() ||
-      !Array.isArray(items) || items.length === 0 || items.length > MAX_LINES ||
-      !items.every(isCartItem) || new Set(items.map(itemKey)).size !== items.length) {
+      !checkoutItems(items)) {
     return error('Invalid cart.', 400)
   }
   const email = typeof input?.email === 'string' ? input.email.trim() : ''
@@ -41,45 +43,38 @@ export async function POST(request: Request) {
 
   try {
     const payload = await getPayload({ config })
-    const ids = [...new Set(items.map(item => item.productId))]
-    // Explicitly restrict this server-only lookup to published products.
-    const { docs } = await payload.find({
-      collection: 'products', overrideAccess: true, depth: 0, pagination: false,
-      where: { id: { in: ids }, status: { equals: 'published' } },
-      select: { name: true, price: true, currency: true, variants: true },
-    })
-    const lines: OrderLine[] = []
-    for (const item of items) {
-      const product = docs.find(doc => doc.id === item.productId)
-      const variant = product?.variants?.find(row => row.id === item.variantId)
-      if (!product || (product.variants?.length ? !variant : item.variantId !== null)) {
-        return error('An item is no longer available in that quantity. Update your cart.', 409)
-      }
-      const price = variant?.price ?? product.price
-      if (price !== item.price || product.currency !== item.currency) {
-        return error('An item price changed. Remove it and add it again from the shop.', 409)
-      }
-      // Stripe expects two decimal places for these otherwise zero-decimal currencies.
-      const unitAmount = ['ISK', 'UGX'].includes(product.currency) ? price * 100 : price
-      lines.push({ productId: product.id, variantId: item.variantId,
-        name: variant ? `${product.name} — ${variant.name}` : product.name,
-        quantity: item.quantity, unitAmount, currency: product.currency.toLowerCase() })
+    const { lines, currency, amount: subtotal } = await checkoutLines(payload, items)
+    const shipping = currency === 'myr' && shopperShippingEnabled() ? easyParcelConfig() : null
+    if (currency === 'myr' && shopperShippingEnabled() && shipping?.mode !== 'test') {
+      return error('Shipping quotes are unavailable.', 503)
     }
-    const currency = lines[0].currency
-    const amount = lines.reduce((total, item) => total + item.unitAmount * item.quantity, 0)
-    if (!Number.isSafeInteger(amount) || amount <= 0 || lines.some(line => line.currency !== currency)) {
-      return error('Checkout requires a positive total in one currency.', 400)
+    let shippingPlan, shippingQuoteExpired = false
+    if (shipping) {
+      if ((checkout && checkout.mode !== shipping.mode) || !deliveryAddress) return error('Payment is not available for this delivery option.', 422)
+      shippingPlan = verifyShippingQuote(input.shippingQuote, lines, deliveryAddress, shipping.account) ?? undefined
+      if (!shippingPlan) {
+        shippingPlan = verifyShippingQuote(input.shippingQuote, lines, deliveryAddress, shipping.account, true) ?? undefined
+        if (!shippingPlan) return error('Get a new shipping quote for this cart and address.', 422)
+        shippingQuoteExpired = true
+      }
+    } else if (input.shippingQuote !== undefined) {
+      return error('Quoted delivery is unavailable. Return to checkout to review your options.', 422)
     }
+    const amount = subtotal + (shippingPlan?.shippingAmount ?? 0)
+    if (!Number.isSafeInteger(amount)) return error('Invalid checkout total.', 400)
+    const paymentLines = [...lines.map(({ name, quantity, unitAmount }) => ({ name, quantity, unitAmount })),
+      ...(shippingPlan?.shippingAmount ? [{ name: 'Delivery', quantity: 1, unitAmount: shippingPlan.shippingAmount }] : [])]
 
     if (chip) {
       if (currency !== 'myr') return error('CHIP checkout is available for MYR carts only.', 400)
       if (!deliveryAddress) return error('Enter a Malaysian delivery address.', 400)
-      return await startChipCheckout(payload, chip, { attempt, email, amount, lines, deliveryAddress })
+      return await startChipCheckout(payload, chip, { attempt, email, amount, lines, deliveryAddress, shippingPlan, shippingQuoteExpired, paymentLines })
     }
     if (!checkout) return error('Checkout is not configured.', 503)
     // Stripe requires at least 30 minutes from creation; allow a small setup margin.
     const expiresAt = new Date((Math.floor(Date.now() / 1000) + 35 * 60) * 1000)
-    const reserved = await reserveOrder(payload, { attempt, provider, mode: checkout.mode, amount, currency, lines, expiresAt, deliveryAddress })
+    const reserved = await reserveOrder(payload, { attempt, provider, mode: checkout.mode, amount, currency, lines, expiresAt, deliveryAddress, shippingPlan, shippingQuoteExpired })
+    if (reserved.quoteExpired) return error('Shipping quote expired. Get a new quote before paying.', 422)
     if (reserved.conflict) return error('The cart changed. Update your cart before retrying.', 409)
     const { order, created } = reserved
     if (order.status === 'expired') return error('Checkout expired. Try again to open a new session.', 410)
@@ -96,7 +91,7 @@ export async function POST(request: Request) {
         expires_at: Math.floor(expiresAt.getTime() / 1000),
         success_url: `${checkout.origin}/checkout/success?session={CHECKOUT_SESSION_ID}`,
         cancel_url: `${checkout.origin}/cart`,
-        line_items: lines.map(({ name, quantity, unitAmount }) => ({
+        line_items: paymentLines.map(({ name, quantity, unitAmount }) => ({
           quantity, price_data: { currency, unit_amount: unitAmount, product_data: { name } },
         })),
       }, { idempotencyKey: `inventory-${checkout.mode}-${attempt}`, timeout: 10_000, maxNetworkRetries: 0 })
@@ -117,6 +112,7 @@ export async function POST(request: Request) {
     }
     return Response.json({ url, session: session.id })
   } catch (cause) {
+    if (cause instanceof CheckoutInputError) return error(cause.message, 409)
     if (cause instanceof InventoryUnavailable) {
       return error('An item is no longer available in that quantity. Update your cart.', 409)
     }

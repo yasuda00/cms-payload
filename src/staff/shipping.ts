@@ -2,16 +2,27 @@ import { randomUUID } from 'node:crypto'
 import type { Payload } from 'payload'
 import type { User } from '@/payload-types'
 import type { DeliveryAddress } from '@/shop/deliveryAddress'
-import { book, contact, easyParcelConfig, quotes, shipmentDetails, type Shipment, type ShippingDraft } from './easyparcel'
+import type { ShippingPlan } from '@/shop/shippingPlan'
+import { book, contact, easyParcelConfig, quotes, shipmentDetails, type ShippingDraft } from './easyparcel'
 import { canFulfill, orderLines } from './fulfillment'
+import type { PackagedShipping, ParcelShipping, Shipping } from './shippingState'
 
-type Shipping = { account: string; key: string } & (
-  { stage: 'quoted'; expires: number; draft: ShippingDraft } |
-  { stage: 'submitting'; service: string; staff: number } |
-  { stage: 'booked'; service: string; staff: number; result: Shipment }
-)
-type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: Shipping | null; fulfilled_at: Date | null;
-  delivery_address: DeliveryAddress | null }
+type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: Shipping | PackagedShipping | null;
+  fulfilled_at: Date | null; delivery_address: DeliveryAddress | null; shipping_plan: ShippingPlan | null }
+
+export const parcelMeasurements = ['weight', 'length', 'width', 'height'] as const
+
+function measurements(form: FormData) {
+  return Object.fromEntries(parcelMeasurements.map(key => {
+    const raw = form.get(key)
+    return [key, typeof raw === 'string' && /^\d{1,4}(\.\d{1,3})?$/.test(raw) ? Number(raw) : 0]
+  })) as ShippingDraft['parcel']
+}
+
+function pickupDate(date: unknown): date is string {
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= malaysiaDate() &&
+    !Number.isNaN(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
+}
 
 export function malaysiaDate() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'short' }).format(new Date())
@@ -20,10 +31,79 @@ export function malaysiaDate() {
 export async function shippingOrder(payload: Payload, user: User | null, id: number, mode: 'test' | 'live') {
   if (!canFulfill(user) || !Number.isInteger(id) || id <= 0 || id > 2147483647) return null
   const { rows } = await payload.db.pool.query<ShippingOrder>(`
-    SELECT id, amount, items, easy_parcel, fulfilled_at, delivery_address FROM orders
+    SELECT id, amount, items, easy_parcel, fulfilled_at, delivery_address,
+      to_jsonb(orders)->'shipping_plan' AS shipping_plan FROM orders
     WHERE id = $1 AND status = 'paid' AND mode = $2 AND lower(currency) = 'myr'
   `, [id, mode])
   return rows[0] ?? null
+}
+
+async function updatePlannedShipping(
+  payload: Payload, user: User, order: ShippingOrder, plan: ShippingPlan,
+  config: NonNullable<ReturnType<typeof easyParcelConfig>>, form: FormData,
+) {
+  const current = order.easy_parcel
+  if (plan.account !== config.account || (current && (current.stage !== 'packaged' ||
+    current.account !== plan.account || current.parcels.length !== plan.parcels.length))) return 'account'
+  const rawIndex = form.get('parcel')
+  if (typeof rawIndex !== 'string' || !/^\d+$/.test(rawIndex)) return 'invalid'
+  const index = Number(rawIndex)
+  const planned = plan.parcels[index]
+  if (!planned) return 'invalid'
+  const previous = current?.parcels[index] ?? null
+  const command = form.get('command')
+  if ((previous?.key ?? '') !== form.get('quote')) return 'stale'
+
+  // Compare and replace only this slot, so simultaneous updates to different parcels are not lost.
+  const save = async (expected: ParcelShipping | null, next: ParcelShipping, allowFulfilled = false) => {
+    const path = ['parcels', String(index)]
+    const initial: PackagedShipping | null = !current && !expected ? {
+      stage: 'packaged', account: plan.account, parcels: plan.parcels.map(() => null),
+    } : null
+    const { rowCount } = await payload.db.pool.query(`UPDATE orders
+      SET easy_parcel = jsonb_set(coalesce(easy_parcel, $8::jsonb), $2::text[], $3::jsonb, false), updated_at = now()
+      WHERE id = $1 AND status = 'paid' AND mode = $4 AND lower(currency) = 'myr'
+        AND ($5::boolean OR fulfilled_at IS NULL) AND shipping_plan = $6::jsonb
+        AND ((easy_parcel IS NULL AND $8::jsonb IS NOT NULL) OR (
+          easy_parcel->>'stage' = 'packaged' AND easy_parcel->>'account' = $9
+          AND easy_parcel #> $2::text[] = $7::jsonb
+        ))`, [order.id, path, JSON.stringify(next), config.mode, allowFulfilled, JSON.stringify(plan),
+      JSON.stringify(expected), initial && JSON.stringify(initial), plan.account])
+    return rowCount === 1
+  }
+
+  if (command === 'quote' && !order.fulfilled_at && (!previous || previous.stage === 'quoted')) {
+    const receiver = order.delivery_address && contact(order.delivery_address)
+    const parcel = measurements(form)
+    const date = form.get('date')
+    if (!receiver || !pickupDate(date) || Object.values(parcel).some(n => n <= 0)) return 'invalid'
+    const input = { receiver, sender: config.sender, parcel, value: planned.value, content: planned.content }
+    const available = await quotes(config, input, date)
+    const selected = available.find(rate => rate.service === planned.rate.service)
+    const rates = selected ? [selected] : available
+    const next: ParcelShipping = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel,
+      expires: Date.now() + 10 * 60_000, draft: { ...input, rates } }
+    return await save(previous, next) ? selected ? 'verified' : 'replacement' : 'stale'
+  }
+
+  if (command === 'book' && !order.fulfilled_at && previous?.stage === 'quoted' && previous.expires > Date.now()) {
+    const rate = previous.draft.rates.find(r => r.service === form.get('service'))
+    if (!rate || rate.date < malaysiaDate()) return 'stale'
+    const pending = { stage: 'submitting', account: plan.account, key: previous.key, service: rate.name,
+      staff: user.id, parcel: previous.parcel } as const
+    if (!await save(previous, pending)) return 'stale'
+    // Any post-claim failure leaves this parcel locked for reconciliation, not retry.
+    try {
+      const result = await book(config, previous.draft, rate, previous.key)
+      return await save(pending, { ...pending, stage: 'booked', result }) ? 'booked' : 'unconfirmed'
+    } catch { return 'unconfirmed' }
+  }
+
+  if (command === 'refresh' && previous?.stage === 'booked') {
+    const result = await shipmentDetails(config, previous.result)
+    return await save(previous, { ...previous, result }, true) ? 'refreshed' : 'stale'
+  }
+  return 'stale'
 }
 
 export async function updateShipping(payload: Payload, user: User, id: number, form: FormData) {
@@ -31,20 +111,18 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
   if (!config) return 'disabled'
   const order = await shippingOrder(payload, user, id, config.mode)
   if (!order) return 'unavailable'
+  if (order.shipping_plan) return updatePlannedShipping(payload, user, order, order.shipping_plan, config, form)
   const current = order.easy_parcel
+  if (current?.stage === 'packaged') return 'stale'
   const command = form.get('command')
   if (command === 'quote' && !order.fulfilled_at && (!current || current.stage === 'quoted')) {
     const receiver = contact(Object.fromEntries(form))
-    const parcel = Object.fromEntries(['weight', 'width', 'length', 'height'].map(key => {
-      const raw = form.get(key)
-      return [key, typeof raw === 'string' && /^\d{1,4}(\.\d{1,2})?$/.test(raw) ? Number(raw) : 0]
-    })) as ShippingDraft['parcel']
+    const parcel = measurements(form)
     const date = form.get('date')
     const value = Number(order.amount) / 100
     const content = orderLines(order.items).map(line => `${line.quantity} × ${line.name}`).join(', ').slice(0, 100)
     if (!receiver || !content || !Number.isFinite(value) || value <= 0 || Object.values(parcel).some(n => n <= 0) ||
-        typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < malaysiaDate() ||
-        Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return 'invalid'
+        !pickupDate(date)) return 'invalid'
     const input = { receiver, sender: config.sender, parcel, value, content }
     const rates = await quotes(config, input, date)
     const next: Shipping = { stage: 'quoted', account: config.account, key: randomUUID(),

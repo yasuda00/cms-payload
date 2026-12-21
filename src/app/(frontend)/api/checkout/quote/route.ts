@@ -1,0 +1,36 @@
+import { getPayload } from 'payload'
+import config from '@/payload.config'
+import { checkoutItems, checkoutLines, CheckoutInputError } from '@/shop/checkoutLines'
+import { parseDeliveryAddress } from '@/shop/deliveryAddress'
+import { shippingOptions } from '@/shop/shippingQuote'
+import { shopperShippingEnabled } from '@/shop/shippingEnabled'
+import { checkoutConfig } from '@/shop/stripe'
+import { chipConfig } from '@/shop/chip'
+import { easyParcelConfig } from '@/staff/easyparcel'
+
+const error = (message: string, status: number) => Response.json({ error: message }, { status })
+
+export async function POST(request: Request) {
+  const shipping = easyParcelConfig()
+  if (shipping?.mode !== 'test' || !shopperShippingEnabled()) return error('Shipping quotes are unavailable.', 503)
+  const stripe = checkoutConfig()
+  const chip = chipConfig()
+  const origin = request.headers.get('origin')
+  if (!origin || !((stripe?.mode === shipping.mode && stripe.origin === origin) || chip?.origin === origin) ||
+      request.headers.get('content-type')?.split(';')[0] !== 'application/json') return error('Invalid quote request.', 403)
+  const body = await request.text()
+  if (body.length > 16_384) return error('Cart is too large.', 413)
+  const input = (() => { try { return JSON.parse(body) } catch { return null } })()
+  const address = parseDeliveryAddress(input?.deliveryAddress)
+  if (!checkoutItems(input?.items) || !address) return error('Enter valid cart and delivery details.', 400)
+  try {
+    const { lines, packing, currency, amount } = await checkoutLines(await getPayload({ config }), input.items)
+    if (currency !== 'myr') return error('Shipping checkout is available for MYR carts only.', 422)
+    const options = await shippingOptions(shipping, lines, packing, address)
+    if (!options.length) return error('No delivery option is available for this cart and address.', 422)
+    return Response.json({ options, subtotal: amount }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (cause) {
+    if (cause instanceof CheckoutInputError) return error(cause.message, 409)
+    return error('Could not get courier rates. Try again shortly.', 502)
+  }
+}

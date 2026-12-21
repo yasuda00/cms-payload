@@ -23,3 +23,15 @@ export async function isPaymentConfirmed({ id, provider, mode }: PaymentReturn) 
   } })
   return totalDocs === 1
 }
+
+export async function paymentStatus(payment: PaymentReturn) {
+  if (!(await isPaymentConfirmed(payment))) return { confirmed: false }
+  const payload = await getPayload({ config })
+  const column = payment.provider === 'chip' ? 'chip_reference' : 'stripe_session'
+  // Read only the private link; rendering the link never loads order or address details.
+  const token = (await payload.db.pool.query<{ token: string | null }>(`
+    SELECT to_jsonb(orders)->>'tracking_token' AS token FROM orders
+    WHERE ${column} = $1 AND provider = $2 AND mode = $3 AND status = 'paid'
+  `, [payment.provider === 'chip' ? `shop-${payment.id}` : payment.id, payment.provider, payment.mode]))?.rows[0]?.token
+  return { confirmed: true, ...(token && { tracking: `/orders/${token}` }) }
+}

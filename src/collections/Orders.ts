@@ -27,6 +27,7 @@ export const Orders: CollectionConfig = {
     { name: 'fulfilledAt', type: 'date' },
     { name: 'easyParcel', type: 'json', admin: { hidden: true } },
     { name: 'deliveryAddress', type: 'json', admin: { readOnly: true } },
+    ...(process.env.SHOPPER_SHIPPING_QUOTES === 'true' ? [{ name: 'shippingPlan', type: 'json' as const, admin: { readOnly: true } }] : []),
     { name: 'fulfilledBy', type: 'relationship', relationTo: 'users' },
     { name: 'amount', type: 'number', required: true },
     { name: 'currency', type: 'text', required: true },

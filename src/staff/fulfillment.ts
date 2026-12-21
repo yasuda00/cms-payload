@@ -29,6 +29,23 @@ export async function fulfillOrder(payload: Payload, user: User, id: number) {
       easy_parcel = CASE WHEN easy_parcel->>'stage' = 'quoted' THEN NULL ELSE easy_parcel END
     WHERE id = $2 AND mode = $3 AND status = 'paid' AND fulfilled_at IS NULL
       AND (easy_parcel->>'stage') IS DISTINCT FROM 'submitting'
+      AND CASE
+        WHEN to_jsonb(orders)->>'shipping_plan' IS NULL THEN (easy_parcel->>'stage') IS DISTINCT FROM 'packaged'
+        WHEN easy_parcel->>'stage' = 'packaged'
+          AND easy_parcel->>'account' = to_jsonb(orders)#>>'{shipping_plan,account}'
+          AND jsonb_typeof(easy_parcel->'parcels') = 'array'
+          AND jsonb_typeof(to_jsonb(orders)#>'{shipping_plan,parcels}') = 'array'
+        THEN jsonb_array_length(easy_parcel->'parcels') > 0
+          AND jsonb_array_length(easy_parcel->'parcels') = jsonb_array_length(to_jsonb(orders)#>'{shipping_plan,parcels}')
+          AND NOT EXISTS (
+            SELECT FROM jsonb_array_elements(easy_parcel->'parcels') AS p(parcel)
+            WHERE parcel->>'stage' IS DISTINCT FROM 'booked'
+              OR parcel->>'account' IS DISTINCT FROM easy_parcel->>'account'
+              OR coalesce(parcel#>>'{result,order}', '') = ''
+              OR coalesce(parcel#>>'{result,shipment}', '') = ''
+          )
+        ELSE false
+      END
   `, [user.id, id, mode])
   return rowCount === 1
 }

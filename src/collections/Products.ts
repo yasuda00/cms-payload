@@ -1,6 +1,16 @@
-import type { CollectionConfig } from 'payload'
+import type { CollectionConfig, JSONField } from 'payload'
 
 import { canManageMerchandising } from '../access/canManageMerchandising'
+import { isPackingSpec } from '../shop/packing'
+
+const packingField = (): JSONField => ({
+  name: 'packing',
+  type: 'json',
+  access: { read: canManageMerchandising },
+  validate: value => value == null || isPackingSpec(value) ||
+    'Enter positive weight (kg), length, width and height (cm), with up to three decimal places.',
+  admin: { description: 'Private shipping measurements for one unit: weight (kg), length, width and height (cm).' },
+})
 
 const nonnegativeInteger = (value: unknown) =>
   (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
@@ -63,12 +73,14 @@ export const Products: CollectionConfig = {
       relationTo: 'media',
       filterOptions: { visibility: { equals: 'public' } },
     },
+    ...(process.env.SHOPPER_SHIPPING_QUOTES === 'true' ? [packingField()] : []),
     {
       name: 'variants',
       type: 'array',
       fields: [
         { name: 'name', type: 'text', required: true },
         { name: 'sku', type: 'text', required: true },
+        ...(process.env.SHOPPER_SHIPPING_QUOTES === 'true' ? [packingField()] : []),
         { name: 'price', type: 'number', min: 0, validate: (value: unknown) =>
           value == null || nonnegativeInteger(value) },
         {

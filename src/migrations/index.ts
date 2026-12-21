@@ -8,6 +8,8 @@ import * as migration_20261221_091338_order_fulfillment from './20261221_091338_
 import * as migration_20261221_093232_checkout_inventory from './20261221_093232_checkout_inventory';
 import * as migration_20261221_134043_easyparcel_shipping from './20261221_134043_easyparcel_shipping';
 import * as migration_20261221_162915 from './20261221_162915';
+import * as migration_20261221_172823_catalog_packing from './20261221_172823_catalog_packing';
+import * as migration_20261221_173054_shopper_shipping_orders from './20261221_173054_shopper_shipping_orders';
 
 export const migrations = [
   {
@@ -58,6 +60,16 @@ export const migrations = [
   {
     up: migration_20261221_162915.up,
     down: migration_20261221_162915.down,
-    name: '20261221_162915'
+    name: '20261221_162915',
+  },
+  {
+    up: migration_20261221_172823_catalog_packing.up,
+    down: migration_20261221_172823_catalog_packing.down,
+    name: '20261221_172823_catalog_packing',
+  },
+  {
+    up: migration_20261221_173054_shopper_shipping_orders.up,
+    down: migration_20261221_173054_shopper_shipping_orders.down,
+    name: '20261221_173054_shopper_shipping_orders'
   },
 ];
