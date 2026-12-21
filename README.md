@@ -37,6 +37,10 @@ Apply the staff portal migration to the target database with `npm run payload --
 
 Platform admins use `/admin` to create staff accounts and publish shared text policies under **Staff → Staff Policies**. At `/staff`, staff can read shared policies, submit requests to a department, and track their own requests. Assign the **Department reviewer** role and department(s) to enable the review queue for those departments. Platform admins may review across departments. No one can review their own request, and a recorded decision cannot be overwritten. Keep demo entries free of sensitive personal or payment information.
 
+### Test order fulfillment
+
+Apply the `order_fulfillment` migration to the target database before deploying this version. In `/admin`, assign a staff account to **Store Operations**. That account (or a platform admin) can open **Order fulfillment** in `/staff`, view paid test orders from Stripe and CHIP, and mark them fulfilled. The order leaves the queue; `/admin` → **Orders** retains its fulfillment timestamp and staff account alongside its unchanged **Paid** status. This does not adjust stock, book shipping, or act on live orders.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

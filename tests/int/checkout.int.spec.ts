@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { POST as checkout } from '@/app/(frontend)/api/checkout/route'
 import { POST as webhook } from '@/app/(frontend)/api/stripe/webhook/route'
+import { fulfillmentQueue, fulfillOrder, orderLines } from '@/staff/fulfillment'
 
 const { create } = vi.hoisted(() => ({ create: vi.fn() }))
 vi.mock('@/shop/stripe', async (original) => {
@@ -33,6 +34,11 @@ it('prices a published variant on the server and records payment once after a va
     body: JSON.stringify({ items: [line], attempt: key }),
   }))
   const where = { stripeSession: { equals: session } }
+  const operator = await payload.create({ collection: 'users', data: {
+    email: `${key}@example.test`, password: randomUUID(), roles: ['staff'], departments: ['Store Operations'],
+  } })
+  const otherStaff = { ...operator, departments: ['IT'] as ['IT'] }
+  const queue = async () => (await fulfillmentQueue(payload, operator, 1))!.docs
   const order = async () => (await payload.find({ collection: 'orders', where })).docs[0]
   const delivery = (values = {}, signed = true) => {
     const body = JSON.stringify({ type: 'checkout.session.completed', livemode: false, data: { object: {
@@ -62,14 +68,45 @@ it('prices a published variant on the server and records payment once after a va
     expect((await delivery({ amount_total: 1 })).status).toBe(400)
     expect((await delivery({ livemode: true })).status).toBe(400)
     expect((await delivery({ payment_status: 'unpaid' })).status).toBe(204)
-    expect((await order()).status).toBe('pending')
+    const pending = await order()
+    expect(pending.status).toBe('pending')
+    expect(await queue()).not.toContainEqual(expect.objectContaining({ id: pending.id }))
+    expect(await fulfillOrder(payload, operator, pending.id)).toBe(false)
     expect((await Promise.all([delivery(), delivery()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
     expect((await delivery()).status).toBe(204)
     expect(await order()).toEqual(paid)
+    expect(await fulfillmentQueue(payload, otherStaff, 1)).toBeNull()
+    expect(await fulfillOrder(payload, otherStaff, paid.id)).toBe(false)
+    await expect(payload.findByID({ collection: 'orders', id: paid.id, user: operator, overrideAccess: false }))
+      .rejects.toMatchObject({ status: 403 })
+    await expect(payload.update({ collection: 'orders', id: paid.id, user: operator, overrideAccess: false,
+      data: { status: 'pending' } })).rejects.toMatchObject({ status: 403 })
+    const card = (await queue()).find(doc => doc.id === paid.id)
+    expect(card?.provider).toBe('stripe')
+    expect(card).not.toHaveProperty('stripeSession')
+    expect(orderLines(card?.items)).toEqual([{ name: 'Shirt — Small', quantity: 2 }])
+    const live = await payload.create({ collection: 'orders', data: {
+      provider: 'stripe', mode: 'live', status: 'paid', amount: paid.amount, currency: paid.currency, items: paid.items,
+    } })
+    try {
+      expect(await queue()).not.toContainEqual(expect.objectContaining({ id: live.id }))
+      expect(await fulfillOrder(payload, operator, live.id)).toBe(false)
+    } finally {
+      await payload.delete({ collection: 'orders', id: live.id })
+    }
+    expect((await Promise.all([fulfillOrder(payload, operator, paid.id), fulfillOrder(payload, operator, paid.id)]))
+      .filter(Boolean)).toEqual([true])
+    expect(await queue()).not.toContainEqual(expect.objectContaining({ id: paid.id }))
+    const fulfilled = await payload.findByID({ collection: 'orders', id: paid.id, depth: 0 })
+    expect(fulfilled).toMatchObject({ status: 'paid', fulfilledBy: operator.id, fulfilledAt: expect.any(String) })
+    expect((await delivery()).status).toBe(204)
+    expect(await payload.findByID({ collection: 'orders', id: paid.id, depth: 0 })).toEqual(fulfilled)
+    expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(2)
   } finally {
     await payload.delete({ collection: 'orders', where })
+    await payload.delete({ collection: 'users', id: operator.id })
     await payload.delete({ collection: 'products', id: product.id })
     await payload.delete({ collection: 'categories', id: category.id })
   }

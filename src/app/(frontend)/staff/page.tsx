@@ -3,8 +3,9 @@ import Link from 'next/link'
 import { canReview } from '@/collections/Staff'
 import { departments } from '@/collections/Users'
 import type { StaffRequest } from '@/payload-types'
+import { fulfillmentQueue, orderLines } from '@/staff/fulfillment'
 import { staffSession } from '@/staff/session'
-import { decideRequest, submitRequest } from './actions'
+import { decideRequest, markOrderFulfilled, submitRequest } from './actions'
 import { StaffAuthForm } from './authForm'
 
 export const metadata = { title: 'Staff portal', robots: { index: false, follow: false } }
@@ -14,6 +15,8 @@ const messages = {
   invalid: 'Choose a department and enter a valid title and description.',
   reviewed: 'Decision recorded.',
   'not-reviewed': 'No decision recorded. The request is no longer pending or you cannot review it.',
+  fulfilled: 'Order marked fulfilled.',
+  'not-fulfilled': 'Order was not changed. It may already be fulfilled or unavailable to you.',
 }
 
 function pageNumber(value: unknown) {
@@ -64,18 +67,20 @@ export default async function StaffPage({ searchParams }: {
   const policyPage = pageNumber(params.policies)
   const myPage = pageNumber(params.mine)
   const queuePage = pageNumber(params.queue)
+  const fulfillmentPage = pageNumber(params.fulfillment)
   const message = Object.entries(messages).find(([key]) => key === params.result)?.[1]
   const reviewer = canReview(user)
   const access = { user, overrideAccess: false, depth: 0 } as const
-  const [policies, own, queue] = await Promise.all([
+  const [policies, own, queue, fulfillment] = await Promise.all([
     payload.find({ ...access, collection: 'staff-policies', sort: ['title', 'id'], limit: 10, page: policyPage }),
     payload.find({ ...access, collection: 'staff-requests', sort: ['-createdAt', '-id'], limit: 10, page: myPage,
       where: { requester: { equals: user.id } } }),
     reviewer ? payload.find({ ...access, collection: 'staff-requests', sort: ['createdAt', 'id'], limit: 10, page: queuePage,
       where: { status: { equals: 'pending' }, requester: { not_equals: user.id } } }) : null,
+    fulfillmentQueue(payload, user, fulfillmentPage),
   ])
-  const href = (key: 'policies' | 'mine' | 'queue', page: number, anchor: string) =>
-    `/staff?${new URLSearchParams({ policies: String(policyPage), mine: String(myPage), queue: String(queuePage), [key]: String(page) })}#${anchor}`
+  const href = (key: 'policies' | 'mine' | 'queue' | 'fulfillment', page: number, anchor: string) =>
+    `/staff?${new URLSearchParams({ policies: String(policyPage), mine: String(myPage), queue: String(queuePage), fulfillment: String(fulfillmentPage), [key]: String(page) })}#${anchor}`
 
   return <div className="catalog staff-portal">
     <header>
@@ -88,6 +93,7 @@ export default async function StaffPage({ searchParams }: {
       <a href="#new-request">New request</a>
       <a href="#my-requests">My requests</a>
       {queue && <a href="#review-queue">Review queue</a>}
+      {fulfillment && <a href="#fulfillment">Order fulfillment</a>}
     </nav>
     {message && <p role="status">{message}</p>}
     <section id="policies">
@@ -118,6 +124,25 @@ export default async function StaffPage({ searchParams }: {
       <h2>Review queue</h2>
       <Requests docs={queue.docs} review />
       <Pages label="Review queue pages" previous={queue.prevPage} next={queue.nextPage} href={page => href('queue', page, 'review-queue')} />
+    </section>}
+    {fulfillment && <section id="fulfillment">
+      <h2>Order fulfillment</h2>
+      <p>Test orders only. Marking an order fulfilled does not change payment, inventory, or shipping.</p>
+      {fulfillment.docs.length ? <ul className="staff-list">{fulfillment.docs.map(order => {
+        const lines = orderLines(order.items)
+        return <li key={order.id}>
+          <h3>Order #{order.id}</h3>
+          <p>{order.provider === 'stripe' ? 'Stripe' : 'CHIP'} · Paid</p>
+          {lines.length ? <ul>{lines.map(({ name, quantity }, index) =>
+            <li key={index}>{quantity} × {name}</li>)}</ul> : <p>Item details unavailable.</p>}
+          <form action={markOrderFulfilled} className="cart-actions" aria-label={`Fulfill order ${order.id}`}>
+            <input type="hidden" name="id" value={order.id} />
+            <button>Mark fulfilled</button>
+          </form>
+        </li>
+      })}</ul> : <p>No paid test orders to fulfill on this page.</p>}
+      <Pages label="Fulfillment pages" previous={fulfillment.prevPage} next={fulfillment.nextPage}
+        href={page => href('fulfillment', page, 'fulfillment')} />
     </section>}
   </div>
 }

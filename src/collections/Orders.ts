@@ -7,7 +7,7 @@ export const Orders: CollectionConfig = {
   lockDocuments: false,
   admin: {
     group: 'Storefront',
-    defaultColumns: ['id', 'provider', 'mode', 'status', 'amount', 'currency', 'createdAt'],
+    defaultColumns: ['id', 'provider', 'mode', 'status', 'fulfilledAt', 'amount', 'currency', 'createdAt'],
   },
   access: {
     read: isPlatformAdmin,
@@ -22,6 +22,8 @@ export const Orders: CollectionConfig = {
     { name: 'chipPurchaseId', type: 'text', unique: true },
     { name: 'mode', type: 'select', required: true, options: ['test', 'live'], index: true },
     { name: 'status', type: 'select', required: true, options: ['pending', 'paid'], defaultValue: 'pending' },
+    { name: 'fulfilledAt', type: 'date' },
+    { name: 'fulfilledBy', type: 'relationship', relationTo: 'users' },
     { name: 'amount', type: 'number', required: true },
     { name: 'currency', type: 'text', required: true },
     { name: 'items', type: 'json', required: true },

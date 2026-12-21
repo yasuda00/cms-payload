@@ -4,6 +4,7 @@ import * as migration_20261219_093314_stripe_orders from './20261219_093314_stri
 import * as migration_20261220_102316_chip_orders from './20261220_102316_chip_orders';
 import * as migration_20261220_104845_unify_orders from './20261220_104845_unify_orders';
 import * as migration_20261221_080530_staff_portal from './20261221_080530_staff_portal';
+import * as migration_20261221_091338_order_fulfillment from './20261221_091338_order_fulfillment';
 
 export const migrations = [
   {
@@ -34,6 +35,11 @@ export const migrations = [
   {
     up: migration_20261221_080530_staff_portal.up,
     down: migration_20261221_080530_staff_portal.down,
-    name: '20261221_080530_staff_portal'
+    name: '20261221_080530_staff_portal',
+  },
+  {
+    up: migration_20261221_091338_order_fulfillment.up,
+    down: migration_20261221_091338_order_fulfillment.down,
+    name: '20261221_091338_order_fulfillment'
   },
 ];

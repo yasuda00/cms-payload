@@ -230,6 +230,8 @@ export interface Order {
   chipPurchaseId?: string | null;
   mode: 'test' | 'live';
   status: 'pending' | 'paid';
+  fulfilledAt?: string | null;
+  fulfilledBy?: (number | null) | User;
   amount: number;
   currency: string;
   items:
@@ -445,6 +447,8 @@ export interface OrdersSelect<T extends boolean = true> {
   chipPurchaseId?: T;
   mode?: T;
   status?: T;
+  fulfilledAt?: T;
+  fulfilledBy?: T;
   amount?: T;
   currency?: T;
   items?: T;

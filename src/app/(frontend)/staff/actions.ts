@@ -3,6 +3,7 @@
 import { redirect } from 'next/navigation'
 
 import { departments } from '@/collections/Users'
+import { fulfillOrder } from '@/staff/fulfillment'
 import { reviewRequest } from '@/staff/review'
 import { staffSession } from '@/staff/session'
 
@@ -31,4 +32,13 @@ export async function decideRequest(form: FormData) {
   const changed = typeof id === 'string' && /^\d+$/.test(id) && typeof decision === 'string' &&
     await reviewRequest(payload, user, Number(id), decision)
   redirect(`/staff?result=${changed ? 'reviewed' : 'not-reviewed'}#review-queue`)
+}
+
+export async function markOrderFulfilled(form: FormData) {
+  const { payload, user } = await staffSession()
+  if (!user) redirect('/staff')
+  const id = form.get('id')
+  const changed = typeof id === 'string' && /^\d+$/.test(id) &&
+    await fulfillOrder(payload, user, Number(id))
+  redirect(`/staff?result=${changed ? 'fulfilled' : 'not-fulfilled'}#fulfillment`)
 }
