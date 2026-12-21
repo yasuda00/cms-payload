@@ -36,6 +36,7 @@ export default async function HomePage({
   return (
     <div className="catalog">
       <h1>Shop</h1>
+      <p><Link href="/staff">Staff portal</Link></p>
       <nav aria-label="Shopping sections">
         <Link href="/" aria-current={!section ? 'page' : undefined}>All products</Link>
         <Link href="/cart">Cart</Link>

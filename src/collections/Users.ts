@@ -3,6 +3,8 @@ import { Forbidden } from 'payload'
 
 import { isPlatformAdmin } from '../access/isPlatformAdmin'
 
+export const departments = ['HR', 'IT', 'Finance', 'Merchandising', 'Marketing', 'Store Operations', 'Customer Support'] as const
+
 export const Users: CollectionConfig = {
   slug: 'users',
   admin: { useAsTitle: 'email' },
@@ -35,6 +37,7 @@ export const Users: CollectionConfig = {
       options: [
         { label: 'Platform admin', value: 'platform-admin' },
         { label: 'Staff', value: 'staff' },
+        { label: 'Department reviewer', value: 'reviewer' },
       ],
       access: { create: isPlatformAdmin, update: isPlatformAdmin },
     },
@@ -42,15 +45,7 @@ export const Users: CollectionConfig = {
       name: 'departments',
       type: 'select',
       hasMany: true,
-      options: [
-        'HR',
-        'IT',
-        'Finance',
-        'Merchandising',
-        'Marketing',
-        'Store Operations',
-        'Customer Support',
-      ],
+      options: [...departments],
       access: { create: isPlatformAdmin, update: isPlatformAdmin },
     },
   ],

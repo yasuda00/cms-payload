@@ -72,6 +72,8 @@ export interface Config {
     categories: Category;
     products: Product;
     orders: Order;
+    'staff-policies': StaffPolicy;
+    'staff-requests': StaffRequest;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -84,6 +86,8 @@ export interface Config {
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     products: ProductsSelect<false> | ProductsSelect<true>;
     orders: OrdersSelect<false> | OrdersSelect<true>;
+    'staff-policies': StaffPoliciesSelect<false> | StaffPoliciesSelect<true>;
+    'staff-requests': StaffRequestsSelect<false> | StaffRequestsSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -129,7 +133,7 @@ export interface UserAuthOperations {
  */
 export interface User {
   id: number;
-  roles: ('platform-admin' | 'staff')[];
+  roles: ('platform-admin' | 'staff' | 'reviewer')[];
   departments?:
     ('HR' | 'IT' | 'Finance' | 'Merchandising' | 'Marketing' | 'Store Operations' | 'Customer Support')[] | null;
   updatedAt: string;
@@ -237,6 +241,33 @@ export interface Order {
     | number
     | boolean
     | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "staff-policies".
+ */
+export interface StaffPolicy {
+  id: number;
+  title: string;
+  body: string;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "staff-requests".
+ */
+export interface StaffRequest {
+  id: number;
+  department: 'HR' | 'IT' | 'Finance' | 'Merchandising' | 'Marketing' | 'Store Operations' | 'Customer Support';
+  title: string;
+  details: string;
+  requester: number | User;
+  status: 'pending' | 'approved' | 'declined';
+  reviewer?: (number | null) | User;
+  reviewedAt?: string | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -417,6 +448,31 @@ export interface OrdersSelect<T extends boolean = true> {
   amount?: T;
   currency?: T;
   items?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "staff-policies_select".
+ */
+export interface StaffPoliciesSelect<T extends boolean = true> {
+  title?: T;
+  body?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "staff-requests_select".
+ */
+export interface StaffRequestsSelect<T extends boolean = true> {
+  department?: T;
+  title?: T;
+  details?: T;
+  requester?: T;
+  status?: T;
+  reviewer?: T;
+  reviewedAt?: T;
   updatedAt?: T;
   createdAt?: T;
 }

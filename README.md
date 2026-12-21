@@ -31,6 +31,12 @@ For live cutover, use commercial-eligible hosting and activate your Stripe accou
 
 CHIP is sandbox-only. Leave its credentials unset to keep it disabled, and do not supply a live key. Stripe remains a separate card option.
 
+## Staff portal
+
+Apply the staff portal migration to the target database with `npm run payload -- migrate` using a direct connection and after taking a restore point. A Vercel build does not apply migrations.
+
+Platform admins use `/admin` to create staff accounts and publish shared text policies under **Staff → Staff Policies**. At `/staff`, staff can read shared policies, submit requests to a department, and track their own requests. Assign the **Department reviewer** role and department(s) to enable the review queue for those departments. Platform admins may review across departments. No one can review their own request, and a recorded decision cannot be overwritten. Keep demo entries free of sensitive personal or payment information.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

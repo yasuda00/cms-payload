@@ -56,3 +56,35 @@ body {
 .cart-lines li + li {
   margin-top: 1rem;
 }
+
+.staff-portal > nav, .staff-portal > section {
+  margin-top: 2rem;
+}
+
+.staff-form, .staff-form label {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.staff-form {
+  max-width: 32rem;
+}
+
+.staff-form button {
+  justify-self: start;
+}
+
+.staff-list {
+  padding: 0;
+  list-style: none;
+}
+
+.staff-list > li {
+  border-block-start: 1px solid ButtonBorder;
+  padding-block: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.staff-text {
+  white-space: pre-wrap;
+}
