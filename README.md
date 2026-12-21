@@ -49,6 +49,16 @@ Platform admins use `/admin` to create staff accounts and publish shared text po
 
 Apply the `order_fulfillment` migration to the target database before deploying this version. In `/admin`, assign a staff account to **Store Operations**. That account (or a platform admin) can open **Order fulfillment** in `/staff`, view paid test orders from Stripe and CHIP, and mark them fulfilled. The order leaves the queue; `/admin` → **Orders** retains its fulfillment timestamp and staff account alongside its unchanged **Paid** status. This does not adjust stock, book shipping, or act on live orders.
 
+### EasyParcel sandbox shipping
+
+Apply the `easyparcel_shipping` migration before deploying this version. Set `EASYPARCEL_SANDBOX_TOKEN` to an access token authorized by an [EasyParcel Developer Hub sandbox connection](https://easyparcel.github.io/OpenAPI/#sandbox-account), and `EASYPARCEL_SANDBOX_ACCOUNT_ID` to that sandbox account's ID. EasyParcel selects the environment from the authorized account, not the API URL: **never put live credentials in these variables**. Replace expired sandbox access tokens in deployment settings.
+
+On Vercel Production, sandbox shipping is off by default. To test on the production URL, set `EASYPARCEL_ENABLE_PRODUCTION=true` and the three `EASYPARCEL_SANDBOX_*` settings in the Production environment, then deploy. Use an existing paid MYR test order, not a live order. Do not switch a live store's Stripe mode or run test checkout against live inventory; if you need to create a test order, use Preview with a separate test database. To turn sandbox shipping off again, remove the opt-in and redeploy.
+
+Set `EASYPARCEL_SANDBOX_SENDER` to JSON with `name`, `phone` (without +60 or leading zero), `address`, optional `address2`, `city`, `postcode`, and `state` (an ISO code such as `MY-07`). In `/staff` → **Order fulfillment**, open **EasyParcel shipping** for a paid MYR test order. Enter synthetic recipient and parcel details, get rates for a pickup date, then explicitly book a courier. Use **Refresh tracking** to fetch the EasyParcel shipment status and AWB; an AWB may not be assigned immediately. The shipping page remains available by its URL after fulfillment. Stripe and CHIP checkout are unchanged.
+
+If a booking is unconfirmed, look it up in the sandbox by the reference shown. The app blocks duplicate submissions and does not retry an uncertain booking or mark that order fulfilled. The read-only EasyParcel MCP is used to verify provider behavior in development, not to book shipments or provide runtime credentials.
+
 ## How it works
 
 The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:

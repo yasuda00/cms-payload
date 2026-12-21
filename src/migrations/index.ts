@@ -6,6 +6,7 @@ import * as migration_20261220_104845_unify_orders from './20261220_104845_unify
 import * as migration_20261221_080530_staff_portal from './20261221_080530_staff_portal';
 import * as migration_20261221_091338_order_fulfillment from './20261221_091338_order_fulfillment';
 import * as migration_20261221_093232_checkout_inventory from './20261221_093232_checkout_inventory';
+import * as migration_20261221_134043_easyparcel_shipping from './20261221_134043_easyparcel_shipping';
 
 export const migrations = [
   {
@@ -46,6 +47,11 @@ export const migrations = [
   {
     up: migration_20261221_093232_checkout_inventory.up,
     down: migration_20261221_093232_checkout_inventory.down,
-    name: '20261221_093232_checkout_inventory'
+    name: '20261221_093232_checkout_inventory',
+  },
+  {
+    up: migration_20261221_134043_easyparcel_shipping.up,
+    down: migration_20261221_134043_easyparcel_shipping.down,
+    name: '20261221_134043_easyparcel_shipping'
   },
 ];

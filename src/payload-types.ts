@@ -233,6 +233,15 @@ export interface Order {
   mode: 'test' | 'live';
   status: 'pending' | 'paid' | 'expired';
   fulfilledAt?: string | null;
+  easyParcel?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   fulfilledBy?: (number | null) | User;
   amount: number;
   currency: string;
@@ -452,6 +461,7 @@ export interface OrdersSelect<T extends boolean = true> {
   mode?: T;
   status?: T;
   fulfilledAt?: T;
+  easyParcel?: T;
   fulfilledBy?: T;
   amount?: T;
   currency?: T;
