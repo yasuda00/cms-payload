@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     const amount = subtotal + (shippingPlan?.shippingAmount ?? 0)
     if (!Number.isSafeInteger(amount)) return error('Invalid checkout total.', 400)
     const paymentLines = [...lines.map(({ name, quantity, unitAmount }) => ({ name, quantity, unitAmount })),
-      ...(shippingPlan?.shippingAmount ? [{ name: 'Delivery', quantity: 1, unitAmount: shippingPlan.shippingAmount }] : [])]
+      ...(shippingPlan?.shippingAmount ? [{ name: shippingPlan.deliveryTerms === 'standard' ? 'Standard delivery' : 'Delivery', quantity: 1, unitAmount: shippingPlan.shippingAmount }] : [])]
 
     if (chip) {
       if (currency !== 'myr') return error('CHIP checkout is available for MYR carts only.', 400)

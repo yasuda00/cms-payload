@@ -4,7 +4,7 @@ import { getPayload, type Payload } from 'payload'
 import config from '@/payload.config'
 import type { User } from '@/payload-types'
 import type { ShippingPlan } from '@/shop/shippingPlan'
-import { fulfillOrder } from '@/staff/fulfillment'
+import { fulfillOrder, shippingQueue } from '@/staff/fulfillment'
 import { malaysiaDate, shippingOrder, updateShipping } from '@/staff/shipping'
 import { shopperShipping } from '@/staff/shippingState'
 
@@ -61,6 +61,7 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
   const submit = (id: number, index: number, command: string, quote = '', service = '', revision = '') => {
     const form = new FormData()
     Object.entries({ ...parcel, date, command, quote, service, revision, parcel: index }).forEach(([key, value]) => form.set(key, String(value)))
+    form.set('deliveryChangeApproved', 'yes')
     return updateShipping(payload, operator, id, form)
   }
   const state = async (id: number) => {
@@ -71,7 +72,8 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
   try {
     await client.query(`CREATE TEMP TABLE orders (id integer, amount numeric, items jsonb, easy_parcel jsonb,
       fulfilled_at timestamptz, fulfilled_by_id integer, updated_at timestamptz, delivery_address jsonb,
-      status text DEFAULT 'paid', mode text DEFAULT 'test', currency text DEFAULT 'myr')`)
+      status text DEFAULT 'paid', mode text DEFAULT 'test', currency text DEFAULT 'myr',
+      provider text DEFAULT 'stripe', created_at timestamptz DEFAULT now())`)
     await client.query('INSERT INTO orders (id, amount, delivery_address) VALUES (1, 5000, $1), (2, 5000, $1), (3, 5000, $1)', [receiver])
     expect((await shippingOrder(payload, operator, 3, 'test'))?.shipping_plan).toBeNull()
     expect(await fulfillOrder(payload, operator, 3)).toBe(true)
@@ -130,19 +132,27 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
     expect(Number(adjustedOrder?.amount)).toBe(5000)
 
     await client.query(`INSERT INTO orders (id, amount, delivery_address, shipping_plan)
-      VALUES (5, 5000, $1, $2), (6, 5000, $1, $2)`, [receiver, plan])
+      VALUES (5, 5000, $1, $2), (6, 5000, $1, $3)`, [receiver, { ...plan, deliveryTerms: 'standard' }, plan])
     const pickup = (id: number, fields: Record<string, string>) => {
       const data = new FormData()
       Object.entries(fields).forEach(([k, v]) => data.set(k, v))
       return updateShipping(payload, operator, id, data)
     }
     const packed = Object.fromEntries([0, 1].flatMap(i => Object.entries(parcel).map(([k, v]) => [`${k}-${i}`, String(v)])))
+    const queueIds = async (queue: 'pack' | 'pickup' | 'attention', mode: 'test' | 'live' = 'test') =>
+      (await shippingQueue(payload, operator, mode, queue, 1))?.docs.map(row => row.id)
+    expect(await queueIds('pack')).toEqual(expect.arrayContaining([5, 6]))
+    expect(await queueIds('pack', 'live')).toEqual([])
     for (const id of [5, 6]) {
       const before = submissions.length
       expect(await pickup(id, { command: 'quotePickup', date, ...packed })).toBe('pickupReview')
       expect(submissions).toHaveLength(before)
       const review = await state(id)
-      const booking = { command: 'bookPickup', revision: review.revision!, 'service-0': 'original', 'service-1': 'alternative' }
+      expect(review.parcels[0]?.stage === 'quoted' && review.parcels[0].draft.rates.map(rate => rate.service))
+        .toEqual(id === 5 ? ['original', 'alternative'] : ['original'])
+      const request = { command: 'bookPickup', revision: review.revision!, 'service-0': 'original', 'service-1': 'alternative' }
+      expect(await pickup(id, request)).toBe('reviewRequired')
+      const booking = { ...request, overrunApproved: 'yes', deliveryChangeApproved: 'yes' }
       expect(await pickup(id, { ...booking, 'service-1': '' })).toBe('stale')
       expect(await pickup(id, { ...booking, revision: '' })).toBe('stale')
       expect(submissions).toHaveLength(before)
@@ -156,6 +166,13 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
       expect(await fulfillOrder(payload, operator, id)).toBe(id === 5)
       expect(Number((await shippingOrder(payload, operator, id, 'test'))?.amount)).toBe(5000)
     }
+    expect(await queueIds('pickup')).toContain(5)
+    expect(await queueIds('attention')).toContain(6)
+    expect(await queueIds('pack')).not.toContain(5)
+    expect(await queueIds('pack')).not.toContain(6)
+    await client.query(`UPDATE orders SET easy_parcel = jsonb_set(easy_parcel, '{parcels,0,result,status}', '"On Hold"') WHERE id = 5`)
+    expect(await queueIds('pickup')).not.toContain(5)
+    expect(await queueIds('attention')).toContain(5)
   } finally {
     await client.query('DROP TABLE IF EXISTS pg_temp.orders')
     client.release()

@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { shippingStates } from '@/shop/deliveryAddress'
 import { contact, easyParcelConfig } from '@/staff/easyparcel'
-import { malaysiaDate, parcelMeasurements, shippingOrder, updateShipping } from '@/staff/shipping'
+import { malaysiaDate, parcelMeasurements, pickupEstimate, shippingOrder, updateShipping } from '@/staff/shipping'
 import { shipmentLabelUrl } from '@/staff/shippingState'
 import { ParcelEditor } from './parcelEditor'
 import { PickupReview } from './pickupReview'
@@ -14,6 +14,7 @@ const messages: Record<string, string> = {
   invalidPlan: 'Assign every order item exactly once and enter valid sealed parcel measurements.',
   quoted: 'Rates updated. Choose a courier below to book.',
   pickupReview: 'Rates updated. Review the courier and total before booking.',
+  reviewRequired: 'Review the delivery change or extra courier cost before booking.',
   arranged: 'Pickup booked for all parcels in this review.',
   partiallyBooked: 'Some parcels were booked. Check the unconfirmed references in EasyParcel before taking further action.',
   account: 'The paid plan or saved shipment does not match the configured EasyParcel account. Do not rebook.',
@@ -47,6 +48,7 @@ export default async function ShippingPage({ params, searchParams }: {
   const live = config.mode === 'live'
   const current = order.easy_parcel
   const plan = order.shipping_plan
+  const standard = plan?.deliveryTerms === 'standard'
   const packaged = current?.stage === 'packaged' ? current : null
   const revision = packaged?.revision ?? ''
   const actual = packaged?.actual ?? plan?.parcels
@@ -57,6 +59,8 @@ export default async function ShippingPage({ params, searchParams }: {
   const draft = current?.stage === 'quoted' ? current.draft : undefined
   const receiver = draft?.receiver ?? (order.delivery_address ? contact(order.delivery_address) : null)
   const activeQuote = current?.stage === 'quoted' && current.account === config.account && current.expires > Date.now()
+  const legacyLabel = current?.stage === 'booked' && current.account === config.account
+    ? shipmentLabelUrl(current.result.labelUrl) : null
   const action = changeShipping.bind(null, order.id)
   const { result } = await searchParams
   const message = typeof result === 'string' && Object.hasOwn(messages, result) ? messages[result] : null
@@ -77,7 +81,7 @@ export default async function ShippingPage({ params, searchParams }: {
     {message && <p role="status">{message}</p>}
     {plan ? <section>
       <h2>Paid shipping plan</h2>
-      <p>{plan.parcels.length} parcel(s). Requoting and booking do not charge the customer again.</p>
+      <p>{standard ? 'Standard delivery · ' : ''}{plan.parcels.length} estimated parcel(s). Requoting and booking do not charge the customer again.</p>
       {receiver && <p>Deliver to {receiver.name}, {receiver.address_1}{receiver.address_2 && `, ${receiver.address_2}`}, {receiver.postcode} {receiver.city}, {receiver.subdivision_code} · +60{receiver.phone_number}</p>}
       {!receiver && <p>No valid paid delivery address. Booking is blocked.</p>}
       {!planEnabled && <p>{messages.account}</p>}
@@ -89,17 +93,17 @@ export default async function ShippingPage({ params, searchParams }: {
         const state = current?.stage === 'packaged' ? current.parcels[index] : null
         const parcel = state?.parcel ?? planned.parcel
 
-        const labelUrl = state?.stage === 'booked' ? shipmentLabelUrl(state.result.labelUrl) : null
+        const labelUrl = planEnabled && state?.stage === 'booked' ? shipmentLabelUrl(state.result.labelUrl) : null
         const target = <><input type="hidden" name="revision" value={revision} /><input type="hidden" name="parcel" value={index} /><input type="hidden" name="quote" value={state?.key ?? ''} /></>
         return <section key={index}>
           <h3>Parcel {index + 1} · {'carton' in planned ? String(planned.carton) : 'Actual parcel'}</h3>
-          <p>{packaged?.actual ? 'Original courier' : 'Paid courier'}: {paidRate.name}{!packaged?.actual && ` · RM ${paidRate.price.toFixed(2)} · ${paidRate.date}`}</p>
+          <p>{standard ? 'Suggested courier' : 'Original courier'}: {paidRate.name}</p>
           <p>{parcel.weight} kg · {parcel.length} × {parcel.width} × {parcel.height} cm</p>
           {state?.stage === 'booked' ? <>
             <p>Booked with {state.service} · EasyParcel order: {state.result.order} · Shipment: {state.result.shipment}</p>
             <p>Tracking number: {state.result.awb || 'Not assigned yet'}{state.result.status && ` · ${state.result.status}`}</p>
-            {labelUrl && <p><a href={labelUrl} rel="noreferrer">Shipping label</a></p>}
-            {planEnabled && <form action={action}>{target}<button name="command" value="refresh">Refresh tracking</button></form>}
+            <p>{labelUrl ? <a href={labelUrl} rel="noreferrer" target="_blank">Print label</a> : 'Label not ready'}</p>
+            {planEnabled && <form action={action}>{target}<button name="command" value="refresh">Refresh label and tracking</button></form>}
           </> : state?.stage === 'submitting' ? <p>
             Booking not confirmed. Look up reference {state.key} in the matching EasyParcel account. Do not rebook this parcel.
           </p> : null}
@@ -107,7 +111,7 @@ export default async function ShippingPage({ params, searchParams }: {
       })}
       {planEnabled && receiver && !order.fulfilled_at && remaining.length > 0 && <>
         <form key={revision} action={action} className="staff-form">
-          <h3>Confirm packed parcels</h3>
+          <h3>{pickupDate ? 'Packed parcels' : 'Confirm packed parcels'}</h3>
           <p>Check each sealed parcel’s measurements before getting pickup rates. If you edit the measurements or date, review fresh rates before booking.</p>
           <input type="hidden" name="revision" value={revision} />
           <label>Pickup date <input name="date" type="date" min={today} defaultValue={pickupDate && pickupDate >= today ? pickupDate : today} required /></label>
@@ -118,20 +122,21 @@ export default async function ShippingPage({ params, searchParams }: {
               <input name={`${key}-${index}`} type="number" min="0.001" max="9999.999" step="0.001" defaultValue={parcel[key]} required />
             </label>)}
           </fieldset>)}
-          <button name="command" value="quotePickup">Review pickup rates</button>
+          <button name="command" value="quotePickup">Confirm packing and review rates</button>
         </form>
         {reviewActive ? <PickupReview key={revision} action={action} revision={revision} date={pickupDate}
-          paid={plan.shippingAmount} live={live} allParcels={remaining.length === actual?.length}
-          parcels={remaining.map(({ index, quote, original }) => ({ index, rates: quote!.draft.rates,
-            preferred: quote!.draft.rates.find(rate => rate.service === original)?.service ?? '' }))} /> :
+          paid={plan.shippingAmount} live={live} standard={standard} committed={pickupEstimate(packaged?.parcels ?? [])}
+          parcels={remaining.map(({ index, quote, original }) => ({ index, rates: quote!.draft.rates, original }))} /> :
           pickupDate && <p>Get fresh pickup rates before booking the remaining parcels.</p>}
       </>}
-      {order.fulfilled_at ? <p>This order is already fulfilled.</p> : <p>Fulfillment requires a confirmed booking for every parcel.</p>}
+      {packaged?.parcels.length && packaged.parcels.every(parcel => parcel?.stage === 'booked') ?
+        <p>Pickup booked for every parcel. Courier tracking confirms collection and delivery.</p> : null}
     </section> : current?.stage === 'packaged' ? <p>{messages.account}</p> : current?.stage === 'booked' ? <section>
       <h2>{current.service}</h2>
       <p>EasyParcel order: {current.result.order} · Shipment: {current.result.shipment}</p>
       <p>Tracking number: {current.result.awb || 'Not assigned yet'}{current.result.status && ` · ${current.result.status}`}</p>
-      {current.account === config.account && <form action={action}><button name="command" value="refresh">Refresh tracking</button></form>}
+      <p>{legacyLabel ? <a href={legacyLabel} rel="noreferrer" target="_blank">Print label</a> : 'Label not ready'}</p>
+      {current.account === config.account && <form action={action}><button name="command" value="refresh">Refresh label and tracking</button></form>}
     </section> : current?.stage === 'submitting' ? <p>
       A booking was started. Verify the result in the EasyParcel {live ? 'live' : 'sandbox'} account using reference {current.key}. Do not rebook.
     </p> : order.fulfilled_at ? <p>This order is already fulfilled.</p> : <>

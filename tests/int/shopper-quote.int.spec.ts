@@ -29,16 +29,24 @@ it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
   const packing = { weight: 1, length: 20, width: 10, height: 10 }
   const items = [1, 2].map(id => ({ productId: id, variantId: null, quantity: 1, price: 2000, currency: 'MYR', name: `Item ${id}` }))
   find.mockImplementation(async ({ collection }) => ({ docs: collection === 'shipping-cartons' ? [carton] : items.map(item => ({ ...item, id: item.productId, packing })) }))
-  const provider = vi.fn(async () => Response.json({ status_code: 200, data: [{ status: 'success', quotations: [{
-    courier: { service_id: 'EP-test', service_name: 'Test courier', is_pickup: true, is_dropoff: false, unavailable_collection_dates: [] },
-    pricing: { currency: 'MYR', total_amount: 8.5, seller_payable_amount: 8.5 },
-  }] }] }))
+  const rate = (service_id: string, price: number, is_pickup = true) => ({
+    courier: { service_id, service_name: `Test courier ${service_id}`, is_pickup, is_dropoff: false, unavailable_collection_dates: [] },
+    pricing: { currency: 'MYR', total_amount: price, seller_payable_amount: price },
+  })
+  const provider = vi.fn(async () => {
+    const firstOfSplit = parcels === 2 && provider.mock.calls.length === 1
+    return Response.json({ status_code: 200, data: [{ status: 'success', quotations: [
+      rate('EP-standard', 8.5), rate('EP-competing', firstOfSplit ? 2 : 16), rate('EP-ineligible', 0, false),
+      ...(firstOfSplit ? [rate('EP-partial', 1)] : []),
+    ] }] })
+  })
   vi.stubGlobal('fetch', provider)
   const response = await quote(request({ items, deliveryAddress: address }))
   expect(response.status).toBe(200)
-  const { options: [selected], subtotal } = await response.json()
+  const { options, subtotal } = await response.json()
   expect(subtotal).toBe(4000)
-  expect(selected).toMatchObject({ parcelCount: parcels, amount: 850 * parcels })
+  expect(options).toEqual([{ id: expect.any(String), label: 'Standard delivery', parcelCount: parcels, amount: 850 * parcels }])
+  const [selected] = options
   expect(provider).toHaveBeenCalledTimes(parcels)
   const body = { items, attempt: randomUUID(), deliveryAddress: address, shippingQuote: selected.id }
   expect((await checkout(request({ ...body, shippingQuote: selected.id.replace(/^./, 'z') }))).status).toBe(422)
@@ -49,9 +57,19 @@ it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
     rows: sql.includes('INSERT INTO orders') ? [{ id: 42, status: 'pending' }] : [],
   }))
   create.mockResolvedValue({ id: 'cs_test_fixture', url: 'https://checkout.stripe.com/fixture', amount_total: 4000 + 850 * parcels, currency: 'myr', livemode: false })
+  const expired = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+  try {
+    expect((await checkout(request(body))).status).toBe(422)
+    expect(query.mock.calls.some(([sql]) => sql.includes('INSERT INTO orders'))).toBe(false)
+    expect(create).not.toHaveBeenCalled()
+  } finally { expired.mockRestore() }
   expect((await checkout(request(body))).status).toBe(200)
   const insert = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO orders'))
   expect(insert?.[1][2]).toBe(4000 + 850 * parcels)
-  expect(JSON.parse(insert?.[1][9]).parcels).toHaveLength(parcels)
-  expect(create.mock.calls[0][0].line_items.at(-1)).toMatchObject({ quantity: 1, price_data: { unit_amount: 850 * parcels } })
+  const plan = JSON.parse(insert?.[1][9])
+  expect(plan).toMatchObject({ deliveryTerms: 'standard', shippingAmount: 850 * parcels })
+  expect(plan.parcels.map((parcel: { rate: { service: string } }) => parcel.rate.service)).toEqual(Array(parcels).fill('EP-standard'))
+  expect(create.mock.calls[0][0].line_items.at(-1)).toMatchObject({ quantity: 1, price_data: {
+    unit_amount: 850 * parcels, product_data: { name: 'Standard delivery' },
+  } })
 })

@@ -35,16 +35,20 @@ export async function shippingOptions(config: NonNullable<ReturnType<typeof easy
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'short' })
     .format(Date.now() + 24 * 60 * 60_000)
   const rates = await Promise.all(parcels.map(p => quotes(config, { ...p, sender: config.sender, receiver }, date)))
-  // Offer only a courier service that can carry every parcel in the order.
-  return rates[0].flatMap(first => {
+  // Compare whole-order totals only for services that can carry every parcel.
+  const plans = rates[0].flatMap<ShippingPlan>(first => {
     const selections = rates.map(list => list.find(rate => rate.service === first.service))
     if (selections.some(rate => !rate)) return []
     const chosen = parcels.map((p, i) => ({ ...p, rate: selections[i]! }))
     const amount = chosen.reduce((sum, p) => sum + Math.round(p.rate.price * 100), 0)
     if (!Number.isSafeInteger(amount) || amount < 0) return []
-    const plan: ShippingPlan = { account: config.account, shippingAmount: amount, parcels: chosen }
+    return [{ account: config.account, shippingAmount: amount, deliveryTerms: 'standard', parcels: chosen }]
+  }).sort((a, b) => a.shippingAmount - b.shippingAmount)
+  for (const plan of plans) {
     const encoded = Buffer.from(JSON.stringify({ expires: Date.now() + 10 * 60_000, binding: binding(lines, address), plan })).toString('base64url')
-    if (encoded.length > 11_900) return []
-    return [{ id: `${encoded}.${sign(encoded).toString('base64url')}`, label: first.name, amount, parcelCount: parcels.length }]
-  }).sort((a, b) => a.amount - b.amount)
+    if (encoded.length <= 11_900) {
+      return [{ id: `${encoded}.${sign(encoded).toString('base64url')}`, label: 'Standard delivery', amount: plan.shippingAmount, parcelCount: parcels.length }]
+    }
+  }
+  return []
 }

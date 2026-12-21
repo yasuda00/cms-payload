@@ -13,6 +13,11 @@ type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: 
 
 export const parcelMeasurements = ['weight', 'length', 'width', 'height'] as const
 
+export function pickupEstimate(parcels: readonly (ParcelShipping | null)[]) {
+  return parcels.reduce((sum, parcel) => sum + (parcel && 'estimate' in parcel &&
+    typeof parcel.estimate === 'number' ? parcel.estimate : 0), 0)
+}
+
 function measurements(form: FormData, suffix = '') {
   return Object.fromEntries(parcelMeasurements.map(key => {
     const raw = form.get(`${key}${suffix}`)
@@ -70,7 +75,7 @@ async function updatePlannedShipping(
       const available = await quotes(config, input, date)
       const preferred = available.find(rate => rate.service === (plan.parcels[i] ?? plan.parcels[0]).rate.service)
       next[i] = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel: sizes[j],
-        expires: Date.now() + 10 * 60_000, draft: { ...input, rates: preferred ? [preferred] : available } }
+        expires: Date.now() + 10 * 60_000, draft: { ...input, rates: plan.deliveryTerms === 'standard' || !preferred ? available : [preferred] } }
     }))
     return await savePlan({ ...current, stage: 'packaged', account: plan.account, revision: randomUUID(), pickupDate: date, parcels: next }) ? 'pickupReview' : 'stale'
   }
@@ -84,11 +89,15 @@ async function updatePlannedShipping(
       if (quote?.stage !== 'quoted' || quote.expires <= now) return 'stale'
       const rate = quote.draft.rates.find(r => r.service === form.get(`service-${i}`) && r.date === current.pickupDate)
       if (!rate) return 'stale'
+      if (plan.deliveryTerms !== 'standard' && rate.service !== (plan.parcels[i] ?? plan.parcels[0]).rate.service &&
+        form.get('deliveryChangeApproved') !== 'yes') return 'reviewRequired'
       const claim = { stage: 'submitting', account: plan.account, key: quote.key, service: rate.name,
-        staff: user.id, parcel: quote.parcel } as const
+        staff: user.id, parcel: quote.parcel, estimate: Math.round(rate.price * 100) } as const
       next[i] = claim
       jobs.push({ i, rate, quote, claim })
     }
+    if (pickupEstimate(next) > plan.shippingAmount &&
+      form.get('overrunApproved') !== 'yes') return 'reviewRequired'
     // Claim the reviewed set before dispatch, then record each result independently.
     if (!await savePlan({ ...current, parcels: next })) return 'stale'
     const results = await Promise.all(jobs.map(async ({ i, rate, quote, claim }) => {
@@ -124,6 +133,7 @@ async function updatePlannedShipping(
   if (!planned) return 'invalid'
   const previous = current?.parcels[index] ?? null
   if ((previous?.key ?? '') !== form.get('quote')) return 'stale'
+  if (plan.deliveryTerms === 'standard' && (command === 'quote' || command === 'book')) return 'stale'
 
   // Compare and replace only this slot, so simultaneous updates to different parcels are not lost.
   const save = async (expected: ParcelShipping | null, next: ParcelShipping, allowFulfilled = false) => {
@@ -160,6 +170,7 @@ async function updatePlannedShipping(
   if (command === 'book' && !current?.pickupDate && !order.fulfilled_at && previous?.stage === 'quoted' && previous.expires > Date.now()) {
     const rate = previous.draft.rates.find(r => r.service === form.get('service'))
     if (!rate || rate.date < malaysiaDate()) return 'stale'
+    if (rate.service !== preferred.service && form.get('deliveryChangeApproved') !== 'yes') return 'reviewRequired'
     const pending = { stage: 'submitting', account: plan.account, key: previous.key, service: rate.name,
       staff: user.id, parcel: previous.parcel } as const
     if (!await save(previous, pending)) return 'stale'

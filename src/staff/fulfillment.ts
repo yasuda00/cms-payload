@@ -3,6 +3,9 @@ import type { Payload } from 'payload'
 import { isStaff } from '@/collections/Staff'
 import type { User } from '@/payload-types'
 import { easyParcelConfig } from './easyparcel'
+import { shipmentStatuses } from './shippingState'
+
+const handedOff = [...shipmentStatuses.collected, ...shipmentStatuses.inTransit, ...shipmentStatuses.delivered]
 
 export function canFulfill(user?: User | null) {
   return isStaff(user) && (user.roles.includes('platform-admin') ||
@@ -18,6 +21,37 @@ export async function fulfillmentQueue(payload: Payload, user: User, page: numbe
     where: { status: { equals: 'paid' }, mode: { equals: mode }, fulfilledAt: { exists: false } },
     select: { provider: true, items: true, currency: true }, sort: ['createdAt', 'id'], limit: 10, page,
   })
+}
+
+export const shippingQueues = { pack: 'To Pack', pickup: 'Ready for Pickup', attention: 'Needs Attention' } as const
+export type ShippingQueue = keyof typeof shippingQueues
+
+export async function shippingQueue(payload: Payload, user: User, mode: 'test' | 'live', queue: ShippingQueue, page: number) {
+  if (!canFulfill(user)) return null
+  const { rows } = await payload.db.pool.query<{ id: number; provider: string; items: unknown; planned: boolean; currency: string }>(`
+    SELECT id, provider, items, currency, to_jsonb(orders)->>'shipping_plan' IS NOT NULL AS planned FROM orders
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN easy_parcel->>'stage' = 'packaged' AND jsonb_typeof(easy_parcel->'parcels') = 'array'
+          THEN easy_parcel->'parcels'
+        ELSE jsonb_build_array(easy_parcel)
+      END AS parcels
+    ) AS shipping
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN bool_or(parcel->>'stage' = 'submitting') THEN 'attention'
+        WHEN bool_or(parcel->>'stage' = 'booked' AND lower(btrim(parcel#>>'{result,status}')) = ANY($4::text[])) THEN 'attention'
+        WHEN bool_and(coalesce(parcel->>'stage' = 'booked', false)) THEN CASE
+          WHEN bool_and(coalesce(lower(btrim(parcel#>>'{result,status}')) = ANY($5::text[]), false)) THEN NULL
+          ELSE 'pickup' END
+        WHEN fulfilled_at IS NULL THEN 'pack'
+      END AS queue
+      FROM jsonb_array_elements(shipping.parcels) AS p(parcel)
+    ) AS work
+    WHERE status = 'paid' AND mode = $1 AND work.queue = $2
+    ORDER BY created_at, id LIMIT 11 OFFSET $3
+  `, [mode, queue, (page - 1) * 10, shipmentStatuses.exception, handedOff])
+  return { docs: rows.slice(0, 10), hasNext: rows.length > 10 }
 }
 
 export async function fulfillOrder(payload: Payload, user: User, id: number) {

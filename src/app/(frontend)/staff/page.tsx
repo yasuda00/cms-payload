@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { canReview } from '@/collections/Staff'
 import { departments } from '@/collections/Users'
 import type { StaffRequest } from '@/payload-types'
-import { fulfillmentQueue, orderLines } from '@/staff/fulfillment'
+import { fulfillmentQueue, orderLines, shippingQueue, shippingQueues, type ShippingQueue } from '@/staff/fulfillment'
 import { easyParcelConfig } from '@/staff/easyparcel'
 import { staffSession } from '@/staff/session'
 import { decideRequest, markOrderFulfilled, submitRequest } from './actions'
@@ -71,6 +71,8 @@ export default async function StaffPage({ searchParams }: {
   const fulfillmentPage = pageNumber(params.fulfillment)
   const shipping = easyParcelConfig()
   const fulfillmentMode = shipping?.mode === 'live' ? 'live' : 'test'
+  const shippingTab = typeof params.shipping === 'string' && Object.hasOwn(shippingQueues, params.shipping)
+    ? params.shipping as ShippingQueue : 'pack'
   const message = Object.entries(messages).find(([key]) => key === params.result)?.[1]
   const reviewer = canReview(user)
   const access = { user, overrideAccess: false, depth: 0 } as const
@@ -80,10 +82,10 @@ export default async function StaffPage({ searchParams }: {
       where: { requester: { equals: user.id } } }),
     reviewer ? payload.find({ ...access, collection: 'staff-requests', sort: ['createdAt', 'id'], limit: 10, page: queuePage,
       where: { status: { equals: 'pending' }, requester: { not_equals: user.id } } }) : null,
-    fulfillmentQueue(payload, user, fulfillmentPage),
+    shipping ? shippingQueue(payload, user, fulfillmentMode, shippingTab, fulfillmentPage) : fulfillmentQueue(payload, user, fulfillmentPage),
   ])
   const href = (key: 'policies' | 'mine' | 'queue' | 'fulfillment', page: number, anchor: string) =>
-    `/staff?${new URLSearchParams({ policies: String(policyPage), mine: String(myPage), queue: String(queuePage), fulfillment: String(fulfillmentPage), [key]: String(page) })}#${anchor}`
+    `/staff?${new URLSearchParams({ policies: String(policyPage), mine: String(myPage), queue: String(queuePage), fulfillment: String(fulfillmentPage), shipping: shippingTab, [key]: String(page) })}#${anchor}`
 
   return <div className="catalog staff-portal">
     <header>
@@ -131,7 +133,10 @@ export default async function StaffPage({ searchParams }: {
     {fulfillment && <section id="fulfillment">
       <h2>Order fulfillment</h2>
       <p><Link href="/staff/cartons">Manage shipping cartons</Link></p>
-      <p>{fulfillmentMode === 'live' ? 'Live orders only.' : 'Test orders only.'} Marking an order fulfilled does not change payment, inventory, or shipping.</p>
+      <p>{fulfillmentMode === 'live' ? 'Live orders only.' : 'Test orders only.'}</p>
+      {shipping && <nav aria-label="Shipping queues">{Object.entries(shippingQueues).map(([key, label]) =>
+        <Link key={key} href={`/staff?shipping=${key}#fulfillment`} aria-current={shippingTab === key ? 'page' : undefined}>{label}</Link>)}</nav>}
+      <h3>{shipping ? shippingQueues[shippingTab] : 'Paid orders'}</h3>
       {fulfillment.docs.length ? <ul className="staff-list">{fulfillment.docs.map(order => {
         const lines = orderLines(order.items)
         return <li key={order.id}>
@@ -139,14 +144,15 @@ export default async function StaffPage({ searchParams }: {
           <p>{order.provider === 'stripe' ? 'Stripe' : 'CHIP'} · Paid</p>
           {lines.length ? <ul>{lines.map(({ name, quantity }, index) =>
             <li key={index}>{quantity} × {name}</li>)}</ul> : <p>Item details unavailable.</p>}
-          {shipping && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>Arrange shipping</Link>}
-          <form action={markOrderFulfilled} className="cart-actions" aria-label={`Fulfill order ${order.id}`}>
+          {shipping && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>{shippingTab === 'pack' ? 'Arrange shipping' : 'View shipment'}</Link>}
+          {(!shipping || ('planned' in order && !order.planned && shippingTab === 'pack')) && <form action={markOrderFulfilled} className="cart-actions" aria-label={`Fulfill order ${order.id}`}>
             <input type="hidden" name="id" value={order.id} />
             <button>Mark fulfilled</button>
-          </form>
+          </form>}
         </li>
-      })}</ul> : <p>No paid {fulfillmentMode} orders to fulfill on this page.</p>}
-      <Pages label="Fulfillment pages" previous={fulfillment.prevPage} next={fulfillment.nextPage}
+      })}</ul> : <p>No orders in this queue.</p>}
+      <Pages label="Fulfillment pages" previous={fulfillmentPage > 1 ? fulfillmentPage - 1 : null}
+        next={('hasNext' in fulfillment ? fulfillment.hasNext : fulfillment.hasNextPage) ? fulfillmentPage + 1 : null}
         href={page => href('fulfillment', page, 'fulfillment')} />
     </section>}
   </div>

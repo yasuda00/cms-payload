@@ -176,12 +176,12 @@ function DeliveryFields() {
 }
 
 type QuoteOption = { id: string; label: string; amount: number; parcelCount: number }
-type Quote = { options: QuoteOption[]; subtotal: number }
+type Quote = { options: [QuoteOption]; subtotal: number }
 type PaymentOptions = { mode?: 'test' | 'live'; chipEnabled: boolean }
 
 function isQuote(value: unknown): value is Quote {
   const quote = value as Quote | null
-  return !!quote && Number.isSafeInteger(quote.subtotal) && quote.subtotal >= 0 && Array.isArray(quote.options) &&
+  return !!quote && Number.isSafeInteger(quote.subtotal) && quote.subtotal >= 0 && Array.isArray(quote.options) && quote.options.length === 1 &&
     quote.options.every(option => option && typeof option.id === 'string' && option.id.length > 0 &&
       typeof option.label === 'string' && Number.isSafeInteger(option.amount) && option.amount >= 0 &&
       Number.isSafeInteger(option.parcelCount) && option.parcelCount > 0 && Number.isSafeInteger(quote.subtotal + option.amount))
@@ -198,7 +198,7 @@ export function QuotedCheckout({ mode, chipEnabled }: PaymentOptions) {
 
 function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: string; items: CartItem[] }) {
   const [quote, setQuote] = useState<Quote & { address: string }>()
-  const [selected, setSelected] = useState<QuoteOption>()
+  const standard = quote?.options[0]
   const [busy, setBusy] = useState<'quote' | 'payment'>()
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
@@ -207,7 +207,6 @@ function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: st
 
   function invalidateQuote() {
     setQuote(undefined)
-    setSelected(undefined)
     setError('')
   }
 
@@ -222,7 +221,7 @@ function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: st
     const gettingQuote = action === 'quote'
     const provider = action === 'chip' && chipEnabled ? 'chip' : action === 'stripe' && mode ? 'stripe' : null
     if (!gettingQuote) {
-      if (!provider || !selected) return
+      if (!provider || !standard) return
       if (quote?.address !== address) {
         invalidateQuote()
         setError('The delivery address changed. Get a new quote before paying.')
@@ -245,12 +244,11 @@ function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: st
         const result = await response.json()
         if (controller.signal.aborted || snapshot() !== raw) return
         if (!response.ok || !isQuote(result)) {
-          setError((typeof result?.error === 'string' && result.error) || 'Could not get courier rates. Try again shortly.')
-        } else if (!result.options.length) setError('No delivery option is available for this cart and address.')
-        else setQuote({ ...result, address })
-      } else if (provider && selected) {
+          setError((typeof result?.error === 'string' && result.error) || 'Could not get a delivery quote. Try again shortly.')
+        } else setQuote({ ...result, address })
+      } else if (provider && standard) {
         const result = await openCheckout(provider, {
-          items, deliveryAddress, shippingQuote: selected.id, ...(provider === 'chip' ? { email: data.get('email') } : {}),
+          items, deliveryAddress, shippingQuote: standard.id, ...(provider === 'chip' ? { email: data.get('email') } : {}),
         })
         if (controller.signal.aborted || snapshot() !== raw) return
         if ('error' in result) {
@@ -262,7 +260,7 @@ function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: st
         }
       }
     } catch {
-      if (!controller.signal.aborted) setError(gettingQuote ? 'Could not get courier rates. Try again shortly.' : 'Checkout is unavailable. Please try again.')
+      if (!controller.signal.aborted) setError(gettingQuote ? 'Could not get a delivery quote. Try again shortly.' : 'Checkout is unavailable. Please try again.')
     } finally {
       if (!leaving) {
         request.current = null
@@ -284,26 +282,18 @@ function QuoteForm({ raw, items, mode, chipEnabled }: PaymentOptions & { raw: st
         {mode !== 'live' && <p>Use sample delivery details for test checkout.</p>}
         <DeliveryFields />
       </fieldset>
-      <button type="submit" value="quote" formNoValidate disabled={Boolean(busy)}>{quote ? 'Refresh delivery quotes' : 'Get delivery quotes'}</button>
-      {quote && <fieldset disabled={Boolean(busy)}>
-        <legend>Choose a courier</legend>
-        {quote.options.map((option, index) => <div className="cart-actions" key={option.id}>
-          <input type="radio" id={`courier-${index}`} name="courier" checked={selected === option}
-            onChange={() => { setSelected(option); setError('') }} />
-          <label htmlFor={`courier-${index}`}>{option.label} — {formatPrice(option.amount, 'MYR')} ({option.parcelCount} {option.parcelCount === 1 ? 'parcel' : 'parcels'})</label>
-        </div>)}
-      </fieldset>}
+      <button type="submit" value="quote" formNoValidate disabled={Boolean(busy)}>{quote ? 'Refresh delivery quote' : 'Get delivery quote'}</button>
       <dl>
         <dt>Subtotal</dt><dd>{formatPrice(subtotal, 'MYR')}</dd>
-        <dt>Delivery</dt><dd>{selected ? formatPrice(selected.amount, 'MYR') : 'Choose a courier for the delivery cost'}</dd>
-        {selected && <><dt>Total</dt><dd><strong>{formatPrice(subtotal + selected.amount, 'MYR')}</strong></dd></>}
+        <dt>Standard delivery</dt><dd>{standard ? formatPrice(standard.amount, 'MYR') : 'Get a delivery quote for your address'}</dd>
+        {standard && <><dt>Total</dt><dd><strong>{formatPrice(subtotal + standard.amount, 'MYR')}</strong></dd></>}
       </dl>
       {chipEnabled && <label>Email for CHIP only <input name="email" type="email" required maxLength={254} disabled={Boolean(busy)} /></label>}
       <div className="cart-actions">
-        {mode && <button type="submit" value="stripe" formNoValidate disabled={!selected || Boolean(busy)}>Pay by card with Stripe{mode === 'test' ? ' (test mode)' : ''}</button>}
-        {chipEnabled && <button type="submit" value="chip" disabled={!selected || Boolean(busy)}>Pay via FPX or DuitNow QR (test mode)</button>}
+        {mode && <button type="submit" value="stripe" formNoValidate disabled={!standard || Boolean(busy)}>Pay by card with Stripe{mode === 'test' ? ' (test mode)' : ''}</button>}
+        {chipEnabled && <button type="submit" value="chip" disabled={!standard || Boolean(busy)}>Pay via FPX or DuitNow QR (test mode)</button>}
       </div>
-      <p role="status">{busy === 'quote' ? 'Getting delivery quotes…' : busy === 'payment' ? 'Opening checkout…' : ''}</p>
+      <p role="status">{busy === 'quote' ? 'Getting delivery quote…' : busy === 'payment' ? 'Opening checkout…' : ''}</p>
       <p role="alert">{error}</p>
     </form>
   </>

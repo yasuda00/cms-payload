@@ -36,6 +36,6 @@ export async function POST(request: Request) {
     return Response.json({ options, subtotal: amount }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (cause) {
     if (cause instanceof CheckoutInputError) return error(cause.message, 409)
-    return error('Could not get courier rates. Try again shortly.', 502)
+    return error('Could not get a delivery quote. Try again shortly.', 502)
   }
 }

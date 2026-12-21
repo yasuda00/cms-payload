@@ -1,12 +1,32 @@
 import type { ActualParcel } from './parcelAssignments'
 import type { Shipment, ShippingDraft } from './easyparcel'
 
-type ShipmentWithLabel = Shipment & { labelUrl?: string }
+export const shipmentStatuses = {
+  collected: ['collected'],
+  inTransit: ['delivery in transit', 'in transit'],
+  delivered: ['delivered', 'parcel collected by recipient'],
+  exception: ['cancelled', 'cancel', 'returned', 'on hold', 'drop off'],
+} as const
+
+export function shipmentPhase(status: unknown): keyof typeof shipmentStatuses | 'booked' {
+  const value = typeof status === 'string' ? status.trim().toLowerCase() : ''
+  for (const phase of Object.keys(shipmentStatuses) as (keyof typeof shipmentStatuses)[]) {
+    if ((shipmentStatuses[phase] as readonly string[]).includes(value)) return phase
+  }
+  return 'booked'
+}
+
+export const shipmentStatusByCode: Readonly<Partial<Record<number, string>>> = {
+  0: 'Cancelled', 2: 'To Be Collected', 3: 'Collected', 4: 'Delivery In Transit',
+  5: 'Delivered', 6: 'Returned', 7: 'Schedule In Arrangement', 8: 'On Hold', 11: 'Drop Off',
+}
+
+export type TrackingEvent = { status: string; at: string }
 
 export type Shipping = { account: string; key: string } & (
   { stage: 'quoted'; expires: number; draft: ShippingDraft } |
   { stage: 'submitting'; service: string; staff: number } |
-  { stage: 'booked'; service: string; staff: number; result: ShipmentWithLabel }
+  { stage: 'booked'; service: string; staff: number; result: Shipment }
 )
 
 export type ParcelShipping = Shipping & { parcel: ShippingDraft['parcel'] }

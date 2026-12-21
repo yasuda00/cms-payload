@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { Cart } from '@/app/(frontend)/cart/controls'
-import { CART_KEY } from '@/shop/cart'
+import { Cart, QuotedCheckout } from '@/app/(frontend)/cart/controls'
+import { CART_KEY, formatPrice, saveCart } from '@/shop/cart'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 
@@ -52,4 +52,57 @@ it.each(['stripe', 'chip'] as const)('sends the shared delivery address with %s 
   if (provider === 'chip') expect(body.email).toBe('buyer@example.test')
   else expect(body).not.toHaveProperty('email')
   expect(Object.values(localStorage)).not.toContainEqual(expect.stringContaining('Sample Street'))
+})
+
+it('shows only Standard delivery and requires a fresh quote after address or cart edits', async () => {
+  const item = { productId: 1, variantId: null, price: 1200, currency: 'MYR', name: 'Sample item', quantity: 1 }
+  localStorage.setItem(CART_KEY, JSON.stringify([item]))
+  let quotes = 0
+  const request = vi.fn(async (url: string, _init: RequestInit) => url.endsWith('/quote')
+    ? Response.json({ subtotal: 1500, options: [{ id: `quote-${++quotes}`, label: 'Standard delivery', amount: 850, parcelCount: 1 }] })
+    : Response.json({ error: 'Fixture stop' }, { status: 409 }))
+  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(QuotedCheckout, { mode: 'test', chipEnabled: true })))
+    const form = container.querySelector('form')!
+    const pay = () => container.querySelector<HTMLButtonElement>('button[value="stripe"]')!
+    const submit = (value: string) => act(async () => form.dispatchEvent(new SubmitEvent('submit', {
+      submitter: form.querySelector<HTMLButtonElement>(`button[value="${value}"]`), bubbles: true, cancelable: true,
+    })))
+    for (const [name, value] of Object.entries({
+      name: 'Sample Recipient', phone: '011-2345 6789', address: 'Sample Street', city: 'George Town', postcode: '11950', state: 'MY-07',
+    })) (form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement).value = value
+
+    expect(pay().disabled).toBe(true)
+    await submit('quote')
+    expect(container.querySelector('input[type="radio"]')).toBeNull()
+    expect(Array.from(container.querySelectorAll('dt, dd'), node => node.textContent)).toEqual([
+      'Subtotal', formatPrice(1500, 'MYR'), 'Standard delivery', formatPrice(850, 'MYR'), 'Total', formatPrice(2350, 'MYR'),
+    ])
+    expect(pay().disabled).toBe(false)
+
+    const postcode = form.querySelector<HTMLInputElement>('input[name="postcode"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(postcode, '11951')
+      postcode.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(pay().disabled).toBe(true)
+    expect(container.textContent).not.toContain(formatPrice(2350, 'MYR'))
+    await submit('quote')
+    await submit('stripe')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/checkout/quote', '/api/checkout/quote', '/api/checkout'])
+    expect(JSON.parse(String(request.mock.calls[2][1].body))).toMatchObject({
+      shippingQuote: 'quote-2', deliveryAddress: { postcode: '11951' },
+    })
+
+    await act(async () => saveCart([{ ...item, quantity: 2 }]))
+    expect(pay().disabled).toBe(true)
+    expect(container.textContent).toContain('Sample item × 2')
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
 })
