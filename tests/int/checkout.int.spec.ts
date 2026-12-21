@@ -9,11 +9,11 @@ import { POST as checkout } from '@/app/(frontend)/api/checkout/route'
 import { POST as webhook } from '@/app/(frontend)/api/stripe/webhook/route'
 import { fulfillmentQueue, fulfillOrder, orderLines } from '@/staff/fulfillment'
 
-const { create } = vi.hoisted(() => ({ create: vi.fn() }))
+const { create, retrieve } = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }))
 vi.mock('@/shop/stripe', async (original) => {
   const actual = await original<typeof import('@/shop/stripe')>()
   return { ...actual, checkoutConfig: () => ({
-    stripe: { checkout: { sessions: { create } }, webhooks: Stripe.webhooks },
+    stripe: { checkout: { sessions: { create, retrieve } }, webhooks: Stripe.webhooks },
     origin: 'http://localhost:3000', mode: 'test', webhookSecret: 'whsec_local_fixture',
   }) }
 })
@@ -29,19 +29,20 @@ it('prices a published variant on the server and records payment once after a va
   } })
   const item = { name: 'Untrusted name', productId: product.id, variantId: product.variants![0].id,
     price: 1500, currency: 'MYR', quantity: 2 }
-  const start = (line = item) => checkout(new Request('http://localhost:3000/api/checkout', {
+  const start = (line = item, attempt = key) => checkout(new Request('http://localhost:3000/api/checkout', {
     method: 'POST', headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
-    body: JSON.stringify({ items: [line], attempt: key }),
+    body: JSON.stringify({ items: [line], attempt }),
   }))
-  const where = { stripeSession: { equals: session } }
+  const expiredSession = `${session}Expired`
+  const where = { stripeSession: { in: [session, expiredSession] } }
   const operator = await payload.create({ collection: 'users', data: {
     email: `${key}@example.test`, password: randomUUID(), roles: ['staff'], departments: ['Store Operations'],
   } })
   const otherStaff = { ...operator, departments: ['IT'] as ['IT'] }
   const queue = async () => (await fulfillmentQueue(payload, operator, 1))!.docs
-  const order = async () => (await payload.find({ collection: 'orders', where })).docs[0]
-  const delivery = (values = {}, signed = true) => {
-    const body = JSON.stringify({ type: 'checkout.session.completed', livemode: false, data: { object: {
+  const order = async () => (await payload.find({ collection: 'orders', where: { stripeSession: { equals: session } } })).docs[0]
+  const delivery = (values = {}, signed = true, type = 'checkout.session.completed') => {
+    const body = JSON.stringify({ type, livemode: false, data: { object: {
       id: session, mode: 'payment', status: 'complete', payment_status: 'paid', livemode: false,
       amount_total: 3000, currency: 'myr', ...values,
     } } })
@@ -54,16 +55,34 @@ it('prices a published variant on the server and records payment once after a va
     expect((await start({ ...item, price: 1 })).status).toBe(409)
     expect((await start({ ...item, quantity: 3 })).status).toBe(409)
     expect(create).not.toHaveBeenCalled()
-    create.mockResolvedValue({ id: session, url: 'https://checkout.stripe.com/fixture', status: 'open',
-      amount_total: 3000, currency: 'myr', livemode: false })
+    const open = { id: session, url: 'https://checkout.stripe.com/fixture', status: 'open',
+      amount_total: 3000, currency: 'myr', livemode: false }
+    create.mockResolvedValue({ ...open, id: expiredSession })
+    const competing = await Promise.all([start(item, randomUUID()), start(item, randomUUID())])
+    expect(competing.map(result => result.status).sort()).toEqual([200, 409])
+    expect(create).toHaveBeenCalledTimes(1)
+    await expect(payload.update({ collection: 'products', id: product.id, data: {
+      variants: [{ ...product.variants![0], inventory: 1 }],
+    } })).rejects.toThrow()
+    const expire = (signed = true) => delivery({ id: expiredSession, status: 'expired', payment_status: 'unpaid' }, signed, 'checkout.session.expired')
+    expect((await expire(false)).status).toBe(400)
+    expect((await expire()).status).toBe(204)
+    expect((await expire()).status).toBe(204)
+    expect((await payload.find({ collection: 'orders', where })).docs[0].status).toBe('expired')
+    expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(2)
+    create.mockClear()
+    create.mockResolvedValue(open)
+    retrieve.mockResolvedValue(open)
     expect((await start()).status).toBe(200)
     expect((await start()).status).toBe(200)
+    expect((await start(item, randomUUID())).status).toBe(409)
+    expect(create).toHaveBeenCalledTimes(1)
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       success_url: 'http://localhost:3000/checkout/success?session={CHECKOUT_SESSION_ID}',
       line_items: [{ quantity: 2,
       price_data: { currency: 'myr', unit_amount: 1500, product_data: { name: 'Shirt — Small' } } }] }),
-    { idempotencyKey: `shop-test-${key}` })
-    expect((await payload.count({ collection: 'orders', where })).totalDocs).toBe(1)
+    expect.objectContaining({ idempotencyKey: `inventory-test-${key}` }))
+    expect((await payload.count({ collection: 'orders', where })).totalDocs).toBe(2)
     expect((await delivery({}, false)).status).toBe(400)
     expect((await delivery({ amount_total: 1 })).status).toBe(400)
     expect((await delivery({ livemode: true })).status).toBe(400)
@@ -103,7 +122,7 @@ it('prices a published variant on the server and records payment once after a va
     expect(fulfilled).toMatchObject({ status: 'paid', fulfilledBy: operator.id, fulfilledAt: expect.any(String) })
     expect((await delivery()).status).toBe(204)
     expect(await payload.findByID({ collection: 'orders', id: paid.id, depth: 0 })).toEqual(fulfilled)
-    expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(2)
+    expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(0)
   } finally {
     await payload.delete({ collection: 'orders', where })
     await payload.delete({ collection: 'users', id: operator.id })

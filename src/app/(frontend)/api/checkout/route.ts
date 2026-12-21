@@ -5,6 +5,7 @@ import { isCartItem, itemKey, MAX_LINES, type CartItem } from '@/shop/cart'
 import { checkoutConfig } from '@/shop/stripe'
 import { chipConfig, isChipId } from '@/shop/chip'
 import { startChipCheckout } from '@/shop/startChipCheckout'
+import { attachCheckout, InventoryUnavailable, reserveOrder, settleOrder, type OrderLine } from '@/shop/inventory'
 
 const error = (message: string, status: number) => Response.json({ error: message }, { status })
 
@@ -23,31 +24,30 @@ export async function POST(request: Request) {
   const chip = provider === 'chip' ? chipConfig() : null
   if (!checkout && !chip) return error('Checkout is not configured.', 503)
   if (request.headers.get('origin') !== (checkout ?? chip)?.origin) return error('Invalid checkout request.', 403)
-  if (typeof attempt !== 'string' || !/^[a-f0-9-]{36}$/.test(attempt) ||
+  if (!isChipId(attempt) || attempt !== attempt.toLowerCase() ||
       !Array.isArray(items) || items.length === 0 || items.length > MAX_LINES ||
       !items.every(isCartItem) || new Set(items.map(itemKey)).size !== items.length) {
     return error('Invalid cart.', 400)
   }
   const email = typeof input?.email === 'string' ? input.email.trim() : ''
-  if (chip && (!isChipId(attempt) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+  if (chip && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     return error('Enter a valid email address for CHIP checkout.', 400)
   }
 
   try {
     const payload = await getPayload({ config })
     const ids = [...new Set(items.map(item => item.productId))]
-    // Inventory is private. Explicitly restrict this server-only lookup to published products.
+    // Explicitly restrict this server-only lookup to published products.
     const { docs } = await payload.find({
       collection: 'products', overrideAccess: true, depth: 0, pagination: false,
       where: { id: { in: ids }, status: { equals: 'published' } },
       select: { name: true, price: true, currency: true, variants: true },
     })
-    const lines = []
+    const lines: OrderLine[] = []
     for (const item of items) {
       const product = docs.find(doc => doc.id === item.productId)
       const variant = product?.variants?.find(row => row.id === item.variantId)
-      if (!product || (product.variants?.length ? !variant : item.variantId !== null) ||
-          (variant && variant.inventory < item.quantity)) {
+      if (!product || (product.variants?.length ? !variant : item.variantId !== null)) {
         return error('An item is no longer available in that quantity. Update your cart.', 409)
       }
       const price = variant?.price ?? product.price
@@ -71,32 +71,46 @@ export async function POST(request: Request) {
       return await startChipCheckout(payload, chip, { attempt, email, amount, lines })
     }
     if (!checkout) return error('Checkout is not configured.', 503)
-    const session = await checkout.stripe.checkout.sessions.create({
-      mode: 'payment', allowed_payment_method_types: ['card'], adaptive_pricing: { enabled: false },
-      success_url: `${checkout.origin}/checkout/success?session={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${checkout.origin}/cart`,
-      line_items: lines.map(({ name, quantity, unitAmount }) => ({
-        quantity, price_data: { currency, unit_amount: unitAmount, product_data: { name } },
-      })),
-    }, { idempotencyKey: `shop-${checkout.mode}-${attempt}` })
-    if (session.status === 'expired') return error('Checkout expired. Try again to open a new session.', 410)
-    if (!session.url || session.livemode !== (checkout.mode === 'live') ||
+    // Stripe requires at least 30 minutes from creation; allow a small setup margin.
+    const expiresAt = new Date((Math.floor(Date.now() / 1000) + 35 * 60) * 1000)
+    const reserved = await reserveOrder(payload, { attempt, provider, mode: checkout.mode, amount, currency, lines, expiresAt })
+    if (reserved.conflict) return error('The cart changed. Update your cart before retrying.', 409)
+    const { order, created } = reserved
+    if (order.status === 'expired') return error('Checkout expired. Try again to open a new session.', 410)
+    if (order.status === 'paid' && order.stripe_session) {
+      return Response.json({ url: `${checkout.origin}/checkout/success?session=${order.stripe_session}`, session: order.stripe_session })
+    }
+    if (!created && !order.stripe_session) {
+      if (await settleOrder(payload, order.id, 'expired', true)) return error('Checkout expired. Try again.', 410)
+      return error('Checkout is still starting. Try again shortly.', 409)
+    }
+    const session = order.stripe_session ? await checkout.stripe.checkout.sessions.retrieve(order.stripe_session) :
+      await checkout.stripe.checkout.sessions.create({
+        mode: 'payment', allowed_payment_method_types: ['card'], adaptive_pricing: { enabled: false },
+        expires_at: Math.floor(expiresAt.getTime() / 1000),
+        success_url: `${checkout.origin}/checkout/success?session={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${checkout.origin}/cart`,
+        line_items: lines.map(({ name, quantity, unitAmount }) => ({
+          quantity, price_data: { currency, unit_amount: unitAmount, product_data: { name } },
+        })),
+      }, { idempotencyKey: `inventory-${checkout.mode}-${attempt}`, timeout: 10_000, maxNetworkRetries: 0 })
+    if ((order.stripe_session && order.stripe_session !== session.id) || session.livemode !== (checkout.mode === 'live') ||
         session.amount_total !== amount || session.currency !== currency) {
       return error('Checkout could not be started. Check your cart and try again.', 502)
     }
-    const where = { provider: { equals: 'stripe' }, stripeSession: { equals: session.id } }
-    try {
-      if (!(await payload.count({ collection: 'orders', where })).totalDocs) {
-        await payload.create({ collection: 'orders', data: {
-          provider: 'stripe', stripeSession: session.id, mode: checkout.mode, status: 'pending', amount, currency, items: lines,
-        } })
-      }
-    } catch (cause) {
-      // A concurrent retry can win the unique session insert.
-      if (!(await payload.count({ collection: 'orders', where })).totalDocs) throw cause
+    if (session.status === 'expired') {
+      await settleOrder(payload, order.id, 'expired')
+      return error('Checkout expired. Try again to open a new session.', 410)
     }
-    return Response.json({ url: session.url, session: session.id })
-  } catch {
+    const url = session.status === 'complete' ? `${checkout.origin}/checkout/success?session=${session.id}` : session.url
+    if (!url || (created && !(await attachCheckout(payload, order.id, 'stripe', session.id)))) {
+      return error('Checkout could not be started. Check your cart and try again.', 502)
+    }
+    return Response.json({ url, session: session.id })
+  } catch (cause) {
+    if (cause instanceof InventoryUnavailable) {
+      return error('An item is no longer available in that quantity. Update your cart.', 409)
+    }
     console.error('Storefront checkout session creation failed')
     return error('Checkout could not be started. Check your cart and try again.', 502)
   }

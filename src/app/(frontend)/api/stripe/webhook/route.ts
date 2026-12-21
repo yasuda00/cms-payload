@@ -1,7 +1,9 @@
 import { getPayload } from 'payload'
+import type Stripe from 'stripe'
 
 import config from '@/payload.config'
 import { checkoutConfig, isPaidEvent } from '@/shop/stripe'
+import { settleOrder } from '@/shop/inventory'
 
 export async function POST(request: Request) {
   const checkout = checkoutConfig()
@@ -17,10 +19,14 @@ export async function POST(request: Request) {
   }
   const live = checkout.mode === 'live'
   if (event.livemode !== live) return new Response(null, { status: 400 })
-  if (!isPaidEvent(event)) return new Response(null, { status: 204 })
+  const expired = event.type === 'checkout.session.expired'
+  if (!isPaidEvent(event) && !expired) return new Response(null, { status: 204 })
 
-  const session = event.data.object
+  const session = event.data.object as Stripe.Checkout.Session
   if (session.livemode !== live) return new Response(null, { status: 400 })
+  if (expired && (session.mode !== 'payment' || session.status !== 'expired' || session.payment_status !== 'unpaid')) {
+    return new Response(null, { status: 400 })
+  }
   try {
     const payload = await getPayload({ config })
     const { docs: [order] } = await payload.find({ collection: 'orders', depth: 0, limit: 1,
@@ -29,11 +35,7 @@ export async function POST(request: Request) {
     if (order.mode !== checkout.mode || order.amount !== session.amount_total || order.currency !== session.currency) {
       return new Response(null, { status: 400 })
     }
-    // One conditional write, even when Stripe delivers the same event concurrently.
-    await payload.db.updateOne({ collection: 'orders', options: { atomic: true },
-      where: { id: { equals: order.id }, status: { equals: 'pending' } },
-      data: { status: 'paid', updatedAt: new Date().toISOString() },
-    })
+    await settleOrder(payload, order.id, expired ? 'expired' : 'paid')
     return new Response(null, { status: 204 })
   } catch {
     console.error('Storefront webhook order update failed')

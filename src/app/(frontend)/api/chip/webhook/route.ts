@@ -2,6 +2,7 @@ import { getPayload } from 'payload'
 
 import config from '@/payload.config'
 import { chipConfig, matchesChipPurchase, verifyChipSignature } from '@/shop/chip'
+import { settleOrder } from '@/shop/inventory'
 
 export async function POST(request: Request) {
   const chip = chipConfig()
@@ -27,10 +28,7 @@ export async function POST(request: Request) {
         !matchesChipPurchase(purchase, chip.brandId, order.amount, purchase.reference)) {
       return new Response(null, { status: 400 })
     }
-    await payload.db.updateOne({ collection: 'orders', options: { atomic: true },
-      where: { id: { equals: order.id }, status: { equals: 'pending' } },
-      data: { status: 'paid', updatedAt: new Date().toISOString() },
-    })
+    await settleOrder(payload, order.id, 'paid')
     return new Response(null, { status: 204 })
   } catch {
     console.error('CHIP callback order update failed')

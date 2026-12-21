@@ -6,8 +6,9 @@ import { expect, it, vi } from 'vitest'
 import config from '@/payload.config'
 import { POST as checkout } from '@/app/(frontend)/api/checkout/route'
 import { POST as callback } from '@/app/(frontend)/api/chip/webhook/route'
+import { GET as reconcile } from '@/app/(frontend)/api/checkout/reconcile/route'
 
-it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox payment once', async () => {
+it.each(['paid', 'expired'] as const)('settles a CHIP sandbox reservation as %s', async (outcome) => {
   const payload = await getPayload({ config })
   const attempt = randomUUID()
   const id = randomUUID()
@@ -18,9 +19,11 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
   vi.stubEnv('CHIP_TEST_SECRET_KEY', 'fixture-only')
   vi.stubEnv('CHIP_BRAND_ID', brand_id)
   vi.stubEnv('CHIP_PUBLIC_KEY', publicKey.export({ type: 'spki', format: 'pem' }).toString())
+  vi.stubEnv('CRON_SECRET', 'fixture-only')
   const category = await payload.create({ collection: 'categories', data: { name: attempt, slug: attempt } })
   const product = await payload.create({ collection: 'products', data: {
     name: 'Shirt', slug: attempt, category: category.id, status: 'published', currency: 'MYR', price: 1500,
+    variants: [{ name: 'Small', sku: attempt, inventory: 2 }],
   } })
   const reference = `shop-${attempt}`
   const purchase = { id, brand_id, reference, is_test: true, status: 'created',
@@ -33,7 +36,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     expect(JSON.parse(String(init.body))).toMatchObject({ brand_id, reference,
       payment_method_whitelist: ['fpx', 'dnqr'], success_callback: `${origin}/api/chip/webhook`,
       success_redirect: `${origin}/checkout/success?chip=${attempt}`,
-      purchase: { products: [{ name: 'Shirt', price: 1500, quantity: 2 }] },
+      purchase: { due_strict: true, products: [{ name: 'Shirt — Small', price: 1500, quantity: 2 }] },
     })
     return Response.json(purchase, { status: 201 })
   })
@@ -43,7 +46,7 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
   const start = (price = 1500) => checkout(new Request(`${origin}/api/checkout`, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ provider: 'chip', attempt, email: 'buyer@example.com', items: [
-      { productId: product.id, variantId: null, name: 'Untrusted name', price, currency: 'MYR', quantity: 2 },
+      { productId: product.id, variantId: product.variants![0].id, name: 'Untrusted name', price, currency: 'MYR', quantity: 2 },
     ] }),
   }))
   const deliver = (fields = {}, signed = true) => {
@@ -64,9 +67,30 @@ it('restricts CHIP to FPX and DuitNow QR and confirms a matching signed sandbox 
     expect((await deliver({ is_test: false })).status).toBe(400)
     expect((await deliver({ purchase: { total: 1, currency: 'MYR' } })).status).toBe(400)
     expect(await order()).toMatchObject({ provider: 'chip', status: 'pending', mode: 'test', currency: 'myr', chipPurchaseId: id })
+    await payload.db.pool.query(`UPDATE orders SET checkout_expires_at = now() - interval '1 minute' WHERE chip_reference = $1`, [reference])
+    const job = (authorized = true) => reconcile(new Request(`${origin}/api/checkout/reconcile`, {
+      headers: authorized ? { authorization: 'Bearer fixture-only' } : {},
+    }))
+    expect((await job(false)).status).toBe(401)
+    purchase.status = 'pending_execute'
+    expect((await job()).status).toBe(200)
+    expect((await order()).status).toBe('pending')
+    expect((await payload.db.pool.query(`SELECT quantity FROM inventory_reservations WHERE order_id = $1`, [(await order()).id])).rows)
+      .toEqual([{ quantity: 2 }])
+    if (outcome === 'expired') {
+      purchase.status = 'expired'
+      expect(await (await job()).json()).toMatchObject({ settled: 1 })
+      expect((await order()).status).toBe('expired')
+      expect((await start()).status).toBe(410)
+      expect((await payload.db.pool.query(`SELECT quantity FROM inventory_reservations WHERE order_id = $1`, [(await order()).id])).rows)
+        .toEqual([])
+      expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(2)
+      return
+    }
     expect((await Promise.all([deliver(), deliver()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
+    expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(0)
     expect(await (await start()).json()).toEqual({ url: `${origin}/checkout/success?chip=${attempt}`, session: attempt })
     expect((await deliver()).status).toBe(204)
     expect(await order()).toEqual(paid)

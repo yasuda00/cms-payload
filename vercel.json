@@ -1,0 +1,3 @@
+{
+  "crons": [{ "path": "/api/checkout/reconcile", "schedule": "0 1 * * *" }]
+}

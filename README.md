@@ -19,7 +19,7 @@ Keep the bucket private; Payload serves files through its upload access checks. 
 2. In Stripe test mode, register `${SHOP_URL}/api/stripe/webhook` for `checkout.session.completed`. Set `SHOP_URL` to the exact storefront origin (no trailing path), `STRIPE_MODE=test`, `STRIPE_SECRET_KEY` to the test API key, and `STRIPE_WEBHOOK_SECRET` to that endpoint’s signing secret. Put secrets in local or deployment environment settings, not in Git. For local testing, use `stripe listen --events checkout.session.completed --forward-to localhost:3000/api/stripe/webhook` and its signing secret.
 3. Add a published product to the cart, pay with a Stripe test card, and confirm the order is **Paid** in Payload’s **Orders** collection. A return before the webhook arrives shows payment as unconfirmed. Returning from cancelled Checkout keeps the cart.
 
-The cart is shared across shopping sections and persists in the same browser. Checkout supports cards and one currency per cart. Variant inventory is checked before checkout, but not reserved or decremented; this is not an inventory or fulfillment system. Apply rate limits to `/api/checkout` at the hosting layer before enabling public checkout.
+The cart is shared across shopping sections and persists in the same browser. Checkout supports cards and one currency per cart. Apply rate limits to `/api/checkout` at the hosting layer before enabling public checkout; abandoned attempts can temporarily tie up stock.
 
 For live cutover, use commercial-eligible hosting and activate your Stripe account. On Vercel **Production** only, switch to `STRIPE_MODE=live`, a live API key, and the signing secret for a separately registered live webhook, then redeploy. Keep local and Preview environments on test credentials. Test and live orders are stored with distinct mode values and never confirm against one another.
 
@@ -30,6 +30,14 @@ For live cutover, use commercial-eligible hosting and activate your Stripe accou
 3. Add a published MYR product, enter a test email in the cart, and pay via CHIP's hosted page. The allowlist is limited to FPX and DuitNow QR; availability depends on the test brand and order amount. In Payload’s **Orders** collection, filter by provider **chip** and confirm the order reaches **Paid**. No portal webhook registration is needed: each purchase points its signed success callback at `/api/chip/webhook`. If the browser returns first, refresh the cart for confirmation. Failure or cancellation keeps the cart.
 
 CHIP is sandbox-only. Leave its credentials unset to keep it disabled, and do not supply a live key. Stripe remains a separate card option.
+
+## Checkout inventory
+
+Apply `checkout_inventory` before deploying. New Stripe and CHIP checkout attempts reserve variant stock before issuing a payment link. Verified payment deducts stock once; verified expiry releases the hold without changing the on-hand count. Products without variants are not stock-tracked. `Inventory` in Payload is the on-hand count, not the available count. A reserved variant cannot be removed or reduced below its held quantity. Fulfillment does not deduct stock again.
+
+- Add `checkout.session.expired` to the Stripe webhook's events alongside `checkout.session.completed`. Stripe sessions expire after about 35 minutes; CHIP purchases have a strict 30-minute due time. Leaving the payment page does not itself cancel the purchase.
+- Set `CRON_SECRET` in Vercel. The daily production job at `/api/checkout/reconcile` checks up to five due attempts per run, including CHIP expirations and missed Stripe events. Preview does not run scheduled jobs; call the same endpoint with `Authorization: Bearer <CRON_SECRET>` to verify it there. A provider timeout or in-progress payment leaves stock held. Monitor backlog and run reconciliation more often if needed; daily cleanup is not suitable for a busy shop.
+- Use a separate database/catalog for test checkout and live stock. Both modes deduct from the database they run against. Before cutover, pause new checkouts and let old payment links settle or expire: orders made before this migration have no stock reservation and are not deducted retroactively. Do not roll back the migration to undo a checkout deployment.
 
 ## Staff portal
 

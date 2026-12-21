@@ -228,8 +228,10 @@ export interface Order {
   stripeSession?: string | null;
   chipReference?: string | null;
   chipPurchaseId?: string | null;
+  checkoutAttempt?: string | null;
+  checkoutExpiresAt?: string | null;
   mode: 'test' | 'live';
-  status: 'pending' | 'paid';
+  status: 'pending' | 'paid' | 'expired';
   fulfilledAt?: string | null;
   fulfilledBy?: (number | null) | User;
   amount: number;
@@ -445,6 +447,8 @@ export interface OrdersSelect<T extends boolean = true> {
   stripeSession?: T;
   chipReference?: T;
   chipPurchaseId?: T;
+  checkoutAttempt?: T;
+  checkoutExpiresAt?: T;
   mode?: T;
   status?: T;
   fulfilledAt?: T;

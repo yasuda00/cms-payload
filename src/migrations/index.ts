@@ -5,6 +5,7 @@ import * as migration_20261220_102316_chip_orders from './20261220_102316_chip_o
 import * as migration_20261220_104845_unify_orders from './20261220_104845_unify_orders';
 import * as migration_20261221_080530_staff_portal from './20261221_080530_staff_portal';
 import * as migration_20261221_091338_order_fulfillment from './20261221_091338_order_fulfillment';
+import * as migration_20261221_093232_checkout_inventory from './20261221_093232_checkout_inventory';
 
 export const migrations = [
   {
@@ -40,6 +41,11 @@ export const migrations = [
   {
     up: migration_20261221_091338_order_fulfillment.up,
     down: migration_20261221_091338_order_fulfillment.down,
-    name: '20261221_091338_order_fulfillment'
+    name: '20261221_091338_order_fulfillment',
+  },
+  {
+    up: migration_20261221_093232_checkout_inventory.up,
+    down: migration_20261221_093232_checkout_inventory.down,
+    name: '20261221_093232_checkout_inventory'
   },
 ];
