@@ -2,18 +2,19 @@ import type { Payload } from 'payload'
 
 import { chipCheckoutUrl, chipRequest, isChipId, matchesChipPurchase, type ChipConfig } from './chip'
 import { attachCheckout, reserveOrder, settleOrder, type OrderLine } from './inventory'
+import type { DeliveryAddress } from './deliveryAddress'
 
 const fail = (error: string, status: number) => Response.json({ error }, { status })
 
 export async function startChipCheckout(payload: Payload, config: ChipConfig, input: {
-  attempt: string; email: string; amount: number; lines: OrderLine[]
+  attempt: string; email: string; amount: number; lines: OrderLine[]; deliveryAddress: DeliveryAddress
 }) {
-  const { attempt, email, amount, lines } = input
+  const { attempt, email, amount, lines, deliveryAddress } = input
   const reference = `shop-${attempt}`
   const successUrl = `${config.origin}/checkout/success?chip=${attempt}`
   const due = Math.floor(Date.now() / 1000) + 30 * 60
   const reserved = await reserveOrder(payload, {
-    attempt, provider: 'chip', mode: 'test', amount, currency: 'myr', lines, expiresAt: new Date(due * 1000),
+    attempt, provider: 'chip', mode: 'test', amount, currency: 'myr', lines, deliveryAddress, expiresAt: new Date(due * 1000),
   })
   if (reserved.conflict) return fail('The cart changed. Update your cart before retrying.', 409)
   const { order, created } = reserved
@@ -66,6 +67,9 @@ export async function startChipCheckout(payload: Payload, config: ChipConfig, in
     return ended()
   }
   if (['paid', 'pending_execute'].includes(purchase.status)) return Response.json({ url: successUrl, session: attempt })
+  if (reserved.addressChanged) {
+    return fail('An open CHIP checkout uses different delivery details. Re-enter the original details or wait for that checkout to expire.', 409)
+  }
   const url = chipCheckoutUrl(purchase.checkout_url)
   if (!url) throw new Error('Missing CHIP checkout URL')
   return Response.json({ url, session: attempt })

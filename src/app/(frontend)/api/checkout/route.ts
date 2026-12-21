@@ -2,6 +2,7 @@ import { getPayload } from 'payload'
 
 import config from '@/payload.config'
 import { isCartItem, itemKey, MAX_LINES, type CartItem } from '@/shop/cart'
+import { parseDeliveryAddress } from '@/shop/deliveryAddress'
 import { checkoutConfig } from '@/shop/stripe'
 import { chipConfig, isChipId } from '@/shop/chip'
 import { startChipCheckout } from '@/shop/startChipCheckout'
@@ -32,6 +33,10 @@ export async function POST(request: Request) {
   const email = typeof input?.email === 'string' ? input.email.trim() : ''
   if (chip && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     return error('Enter a valid email address for CHIP checkout.', 400)
+  }
+  const deliveryAddress = items[0].currency === 'MYR' ? parseDeliveryAddress(input?.deliveryAddress) : null
+  if (items[0].currency === 'MYR' && !deliveryAddress) {
+    return error('Enter valid Malaysian delivery details, including a phone number and a five-digit postcode.', 400)
   }
 
   try {
@@ -68,12 +73,13 @@ export async function POST(request: Request) {
 
     if (chip) {
       if (currency !== 'myr') return error('CHIP checkout is available for MYR carts only.', 400)
-      return await startChipCheckout(payload, chip, { attempt, email, amount, lines })
+      if (!deliveryAddress) return error('Enter a Malaysian delivery address.', 400)
+      return await startChipCheckout(payload, chip, { attempt, email, amount, lines, deliveryAddress })
     }
     if (!checkout) return error('Checkout is not configured.', 503)
     // Stripe requires at least 30 minutes from creation; allow a small setup margin.
     const expiresAt = new Date((Math.floor(Date.now() / 1000) + 35 * 60) * 1000)
-    const reserved = await reserveOrder(payload, { attempt, provider, mode: checkout.mode, amount, currency, lines, expiresAt })
+    const reserved = await reserveOrder(payload, { attempt, provider, mode: checkout.mode, amount, currency, lines, expiresAt, deliveryAddress })
     if (reserved.conflict) return error('The cart changed. Update your cart before retrying.', 409)
     const { order, created } = reserved
     if (order.status === 'expired') return error('Checkout expired. Try again to open a new session.', 410)
@@ -101,6 +107,9 @@ export async function POST(request: Request) {
     if (session.status === 'expired') {
       await settleOrder(payload, order.id, 'expired')
       return error('Checkout expired. Try again to open a new session.', 410)
+    }
+    if (session.status === 'open' && reserved.addressChanged) {
+      return error('An open Stripe checkout uses different delivery details. Re-enter the original details or wait for that checkout to expire.', 409)
     }
     const url = session.status === 'complete' ? `${checkout.origin}/checkout/success?session=${session.id}` : session.url
     if (!url || (created && !(await attachCheckout(payload, order.id, 'stripe', session.id)))) {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Payload } from 'payload'
 import type { User } from '@/payload-types'
+import type { DeliveryAddress } from '@/shop/deliveryAddress'
 import { book, contact, easyParcelConfig, quotes, shipmentDetails, type Shipment, type ShippingDraft } from './easyparcel'
 import { canFulfill, orderLines } from './fulfillment'
 
@@ -9,7 +10,8 @@ type Shipping = { account: string; key: string } & (
   { stage: 'submitting'; service: string; staff: number } |
   { stage: 'booked'; service: string; staff: number; result: Shipment }
 )
-type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: Shipping | null; fulfilled_at: Date | null }
+type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: Shipping | null; fulfilled_at: Date | null;
+  delivery_address: DeliveryAddress | null }
 
 export function malaysiaDate() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'short' }).format(new Date())
@@ -18,7 +20,7 @@ export function malaysiaDate() {
 export async function shippingOrder(payload: Payload, user: User | null, id: number, mode: 'test' | 'live') {
   if (!canFulfill(user) || !Number.isInteger(id) || id <= 0 || id > 2147483647) return null
   const { rows } = await payload.db.pool.query<ShippingOrder>(`
-    SELECT id, amount, items, easy_parcel, fulfilled_at FROM orders
+    SELECT id, amount, items, easy_parcel, fulfilled_at, delivery_address FROM orders
     WHERE id = $1 AND status = 'paid' AND mode = $2 AND lower(currency) = 'myr'
   `, [id, mode])
   return rows[0] ?? null

@@ -26,6 +26,7 @@ export const Orders: CollectionConfig = {
     { name: 'status', type: 'select', required: true, options: ['pending', 'paid', 'expired'], defaultValue: 'pending' },
     { name: 'fulfilledAt', type: 'date' },
     { name: 'easyParcel', type: 'json', admin: { hidden: true } },
+    { name: 'deliveryAddress', type: 'json', admin: { readOnly: true } },
     { name: 'fulfilledBy', type: 'relationship', relationTo: 'users' },
     { name: 'amount', type: 'number', required: true },
     { name: 'currency', type: 'text', required: true },

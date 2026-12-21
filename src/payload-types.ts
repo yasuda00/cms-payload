@@ -242,6 +242,15 @@ export interface Order {
     | number
     | boolean
     | null;
+  deliveryAddress?:
+    | {
+        [k: string]: unknown;
+      }
+    | unknown[]
+    | string
+    | number
+    | boolean
+    | null;
   fulfilledBy?: (number | null) | User;
   amount: number;
   currency: string;
@@ -462,6 +471,7 @@ export interface OrdersSelect<T extends boolean = true> {
   status?: T;
   fulfilledAt?: T;
   easyParcel?: T;
+  deliveryAddress?: T;
   fulfilledBy?: T;
   amount?: T;
   currency?: T;

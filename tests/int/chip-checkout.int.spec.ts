@@ -43,9 +43,10 @@ it.each(['paid', 'expired'] as const)('settles a CHIP sandbox reservation as %s'
   vi.stubGlobal('fetch', transport)
   const where = { chipReference: { equals: reference } }
   const order = async () => (await payload.find({ collection: 'orders', where })).docs[0]
-  const start = (price = 1500) => checkout(new Request(`${origin}/api/checkout`, {
+  const deliveryAddress = { name: 'Sample Recipient', phone: '+60 11-2345 6789', address: 'Sample Street', city: 'George Town', postcode: '11950', state: 'MY-07' }
+  const start = (price = 1500, address: unknown = deliveryAddress) => checkout(new Request(`${origin}/api/checkout`, {
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
-    body: JSON.stringify({ provider: 'chip', attempt, email: 'buyer@example.com', items: [
+    body: JSON.stringify({ provider: 'chip', attempt, email: 'buyer@example.com', deliveryAddress: address, items: [
       { productId: product.id, variantId: product.variants![0].id, name: 'Untrusted name', price, currency: 'MYR', quantity: 2 },
     ] }),
   }))
@@ -57,11 +58,13 @@ it.each(['paid', 'expired'] as const)('settles a CHIP sandbox reservation as %s'
   }
   try {
     expect((await start(1)).status).toBe(409)
+    expect((await start(1500, { ...deliveryAddress, postcode: '123' })).status).toBe(400)
     expect(transport).not.toHaveBeenCalled()
     const started = await start()
     expect(started.status).toBe(200)
     expect(await started.json()).toEqual({ url: purchase.checkout_url, session: attempt })
     expect((await start()).status).toBe(200)
+    expect((await start(1500, { ...deliveryAddress, name: 'Different Recipient' })).status).toBe(409)
     expect(transport.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
     expect((await deliver({}, false)).status).toBe(400)
     expect((await deliver({ is_test: false })).status).toBe(400)
@@ -90,6 +93,7 @@ it.each(['paid', 'expired'] as const)('settles a CHIP sandbox reservation as %s'
     expect((await Promise.all([deliver(), deliver()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
+    expect(paid.deliveryAddress).toEqual({ ...deliveryAddress, phone: '1123456789', address2: '' })
     expect((await payload.findByID({ collection: 'products', id: product.id })).variants?.[0].inventory).toBe(0)
     expect(await (await start()).json()).toEqual({ url: `${origin}/checkout/success?chip=${attempt}`, session: attempt })
     expect((await deliver()).status).toBe(204)

@@ -1,16 +1,10 @@
-const states = ['Johor', 'Kedah', 'Kelantan', 'Melaka', 'Negeri Sembilan', 'Pahang', 'Pulau Pinang', 'Perak', 'Perlis', 'Selangor', 'Terengganu', 'Sabah', 'Sarawak', 'Kuala Lumpur', 'Labuan', 'Putrajaya']
-export const shippingStates = states.map((name, i) => ({ name, code: `MY-${String(i + 1).padStart(2, '0')}` }))
+import { parseDeliveryAddress } from '@/shop/deliveryAddress'
 
 type Contact = NonNullable<ReturnType<typeof contact>>
 export function contact(fields: Record<string, unknown>) {
-  if (!fields || typeof fields !== 'object') return null
-  const text = (key: string) => typeof fields[key] === 'string' ? fields[key].trim() : ''
-  const { name, phone, address, address2, city, postcode, state } = Object.fromEntries(
-    ['name', 'phone', 'address', 'address2', 'city', 'postcode', 'state'].map(key => [key, text(key)]),
-  )
-  if ([name, address, city].some(s => !s || s.length > 100) || address2.length > 100 ||
-      !/^1\d{8,9}$|^[3-9]\d{7,8}$/.test(phone) || !/^\d{5}$/.test(postcode) ||
-      !shippingStates.some(s => s.code === state)) return null
+  const parsed = parseDeliveryAddress(fields)
+  if (!parsed) return null
+  const { name, phone, address, address2, city, postcode, state } = parsed
   return { name, phone_number: phone, phone_number_country_code: 'MY', address_1: address,
     ...(address2 && { address_2: address2 }), city, postcode, subdivision_code: state, country_code: 'MY' }
 }

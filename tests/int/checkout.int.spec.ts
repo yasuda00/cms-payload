@@ -8,6 +8,7 @@ import config from '@/payload.config'
 import { POST as checkout } from '@/app/(frontend)/api/checkout/route'
 import { POST as webhook } from '@/app/(frontend)/api/stripe/webhook/route'
 import { fulfillmentQueue, fulfillOrder, orderLines } from '@/staff/fulfillment'
+import { shippingOrder } from '@/staff/shipping'
 
 const { create, retrieve } = vi.hoisted(() => ({ create: vi.fn(), retrieve: vi.fn() }))
 vi.mock('@/shop/stripe', async (original) => {
@@ -29,9 +30,10 @@ it('prices a published variant on the server and records payment once after a va
   } })
   const item = { name: 'Untrusted name', productId: product.id, variantId: product.variants![0].id,
     price: 1500, currency: 'MYR', quantity: 2 }
-  const start = (line = item, attempt = key) => checkout(new Request('http://localhost:3000/api/checkout', {
+  const address = { name: 'Sample Recipient', phone: '1123456789', address: 'Sample Street', address2: '', city: 'George Town', postcode: '11950', state: 'MY-07' }
+  const start = (line = item, attempt = key, deliveryAddress: unknown = address) => checkout(new Request('http://localhost:3000/api/checkout', {
     method: 'POST', headers: { origin: 'http://localhost:3000', 'content-type': 'application/json' },
-    body: JSON.stringify({ items: [line], attempt }),
+    body: JSON.stringify({ items: [line], attempt, deliveryAddress }),
   }))
   const expiredSession = `${session}Expired`
   const where = { stripeSession: { in: [session, expiredSession] } }
@@ -52,6 +54,8 @@ it('prices a published variant on the server and records payment once after a va
     }))
   }
   try {
+    expect((await start(item, key, null)).status).toBe(400)
+    expect((await start(item, key, { ...address, state: 'US-CA' })).status).toBe(400)
     expect((await start({ ...item, price: 1 })).status).toBe(409)
     expect((await start({ ...item, quantity: 3 })).status).toBe(409)
     expect(create).not.toHaveBeenCalled()
@@ -76,6 +80,7 @@ it('prices a published variant on the server and records payment once after a va
     expect((await start()).status).toBe(200)
     expect((await start()).status).toBe(200)
     expect((await start(item, randomUUID())).status).toBe(409)
+    expect((await start(item, key, { ...address, postcode: '11900' })).status).toBe(409)
     expect(create).toHaveBeenCalledTimes(1)
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       success_url: 'http://localhost:3000/checkout/success?session={CHECKOUT_SESSION_ID}',
@@ -94,6 +99,9 @@ it('prices a published variant on the server and records payment once after a va
     expect((await Promise.all([delivery(), delivery()])).map(response => response.status)).toEqual([204, 204])
     const paid = await order()
     expect(paid.status).toBe('paid')
+    expect(paid.deliveryAddress).toEqual(address)
+    expect((await shippingOrder(payload, operator, paid.id, 'test'))?.delivery_address).toEqual(address)
+    expect(await shippingOrder(payload, otherStaff, paid.id, 'test')).toBeNull()
     expect((await delivery()).status).toBe(204)
     expect(await order()).toEqual(paid)
     expect(await fulfillmentQueue(payload, otherStaff, 1)).toBeNull()
@@ -105,6 +113,7 @@ it('prices a published variant on the server and records payment once after a va
     const card = (await queue()).find(doc => doc.id === paid.id)
     expect(card?.provider).toBe('stripe')
     expect(card).not.toHaveProperty('stripeSession')
+    expect(card).not.toHaveProperty('deliveryAddress')
     expect(orderLines(card?.items)).toEqual([{ name: 'Shirt — Small', quantity: 2 }])
     const live = await payload.create({ collection: 'orders', data: {
       provider: 'stripe', mode: 'live', status: 'paid', amount: paid.amount, currency: paid.currency, items: paid.items,

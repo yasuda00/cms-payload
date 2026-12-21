@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Payload } from 'payload'
+import type { DeliveryAddress } from './deliveryAddress'
 
 export type OrderLine = { productId: number; variantId: string | null; name: string; quantity: number; unitAmount: number; currency: string }
 
@@ -7,6 +8,7 @@ type Client = Pick<Payload['db']['pool'], 'query'>
 type Order = {
   id: number; status: 'pending' | 'paid' | 'expired'; items: OrderLine[]; amount: string;
   stripe_session: string | null; chip_purchase_id: string | null; checkout_expires_at: Date | null;
+  delivery_address: DeliveryAddress | null;
 }
 
 async function transaction<T>(payload: Payload, work: (db: Client) => Promise<T>) {
@@ -27,16 +29,17 @@ export class InventoryUnavailable extends Error {}
 
 export async function reserveOrder(payload: Payload, input: {
   attempt: string; provider: 'stripe' | 'chip'; mode: 'test' | 'live'; amount: number; currency: string;
-  lines: OrderLine[]; expiresAt: Date;
+  lines: OrderLine[]; expiresAt: Date; deliveryAddress: DeliveryAddress | null;
 }) {
-  const { attempt, provider, mode, amount, currency, lines, expiresAt } = input
+  const { attempt, provider, mode, amount, currency, lines, expiresAt, deliveryAddress } = input
   const key = `${provider}-${mode}-${attempt}`
   return transaction(payload, async db => {
     const inserted = await db.query<Order>(`
-      INSERT INTO orders (provider, mode, status, amount, currency, items, checkout_attempt, checkout_expires_at, chip_reference)
-      VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8)
+      INSERT INTO orders (provider, mode, status, amount, currency, items, checkout_attempt, checkout_expires_at, chip_reference, delivery_address)
+      VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9)
       ON CONFLICT DO NOTHING RETURNING *
-    `, [provider, mode, amount, currency, JSON.stringify(lines), key, expiresAt, provider === 'chip' ? `shop-${attempt}` : null])
+    `, [provider, mode, amount, currency, JSON.stringify(lines), key, expiresAt, provider === 'chip' ? `shop-${attempt}` : null,
+      deliveryAddress && JSON.stringify(deliveryAddress)])
     const order = inserted.rows[0]
     if (!order) {
       const { rows: [existing] } = await db.query<Order>(`
@@ -44,7 +47,8 @@ export async function reserveOrder(payload: Payload, input: {
       `, [key, provider === 'chip' ? `shop-${attempt}` : null])
       if (!existing) throw new Error('Checkout attempt disappeared')
       return !isDeepStrictEqual(existing.items, lines) || Number(existing.amount) !== amount
-        ? { conflict: true as const } : { order: existing, created: false as const }
+        ? { conflict: true as const } : { order: existing, created: false as const,
+          addressChanged: !isDeepStrictEqual(existing.delivery_address, deliveryAddress) }
     }
 
     const products = [...new Set(lines.map(line => line.productId))]
@@ -69,7 +73,7 @@ export async function reserveOrder(payload: Payload, input: {
       `, [order.id, line.variantId, line.productId, line.quantity])
       if (held.rowCount !== 1) throw new InventoryUnavailable()
     }
-    return { order, created: true as const }
+    return { order, created: true as const, addressChanged: false }
   })
 }
 

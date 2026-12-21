@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { easyParcelConfig, shippingStates } from '@/staff/easyparcel'
+import { shippingStates } from '@/shop/deliveryAddress'
+import { contact, easyParcelConfig } from '@/staff/easyparcel'
 import { malaysiaDate, shippingOrder, updateShipping } from '@/staff/shipping'
 import { staffSession } from '@/staff/session'
 
@@ -36,6 +37,7 @@ export default async function ShippingPage({ params, searchParams }: {
   const live = config.mode === 'live'
   const current = order.easy_parcel
   const draft = current?.stage === 'quoted' ? current.draft : undefined
+  const receiver = draft?.receiver ?? (order.delivery_address ? contact(order.delivery_address) : null)
   const activeQuote = current?.stage === 'quoted' && current.account === config.account && current.expires > Date.now()
   const action = changeShipping.bind(null, order.id)
   const { result } = await searchParams
@@ -71,14 +73,15 @@ export default async function ShippingPage({ params, searchParams }: {
       </section>}
       <section>
         <h2>Get courier rates</h2>
+        {order.delivery_address && !draft && <p>Recipient details are filled from checkout. Verify them before booking.</p>}
         <form action={action} className="staff-form">
-          <label>Recipient name <input name="name" maxLength={100} defaultValue={draft?.receiver.name} required /></label>
-          <label>Malaysian phone (without +60 or leading 0) <input name="phone" type="tel" maxLength={10} defaultValue={draft?.receiver.phone_number} required /></label>
-          <label>Address line 1 <input name="address" maxLength={100} defaultValue={draft?.receiver.address_1} required /></label>
-          <label>Address line 2 <input name="address2" maxLength={100} defaultValue={draft?.receiver.address_2} /></label>
-          <label>City <input name="city" maxLength={100} defaultValue={draft?.receiver.city} required /></label>
-          <label>Postcode <input name="postcode" inputMode="numeric" pattern="[0-9]{5}" defaultValue={draft?.receiver.postcode} required /></label>
-          <label>State <select name="state" defaultValue={draft?.receiver.subdivision_code ?? ''} required>
+          <label>Recipient name <input name="name" maxLength={100} defaultValue={receiver?.name} required /></label>
+          <label>Malaysian phone (without +60 or leading 0) <input name="phone" type="tel" maxLength={10} defaultValue={receiver?.phone_number} required /></label>
+          <label>Address line 1 <input name="address" maxLength={100} defaultValue={receiver?.address_1} required /></label>
+          <label>Address line 2 <input name="address2" maxLength={100} defaultValue={receiver?.address_2} /></label>
+          <label>City <input name="city" maxLength={100} defaultValue={receiver?.city} required /></label>
+          <label>Postcode <input name="postcode" inputMode="numeric" pattern="[0-9]{5}" defaultValue={receiver?.postcode} required /></label>
+          <label>State <select name="state" defaultValue={receiver?.subdivision_code ?? ''} required>
             <option value="" disabled>Choose a state</option>
             {shippingStates.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
           </select></label>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { CART_KEY, CHECKOUT_KEY, clearPaidCart, formatPrice, isCartItem, itemKey, MAX_LINES, MAX_QUANTITY, saveCart, SESSION_KEY, type CartItem } from '@/shop/cart'
+import { parseDeliveryAddress, shippingStates } from '@/shop/deliveryAddress'
 
 const subscribe = (change: () => void) => {
   window.addEventListener('shop-cart', change)
@@ -68,7 +69,7 @@ export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
   } catch { /* A damaged cart is treated as empty. */ }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [email, setEmail] = useState('')
+
   useEffect(() => {
     if (paidSession) clearPaidCart(paidSession)
   }, [paidSession])
@@ -79,7 +80,13 @@ export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
     catch { setError('This browser could not save your cart.') }
   }
 
-  async function checkout(provider: 'stripe' | 'chip') {
+  async function checkout(provider: 'stripe' | 'chip', form: FormData) {
+    if (busy || awaitingPayment) return
+    const deliveryAddress = items[0]?.currency === 'MYR' ? parseDeliveryAddress(Object.fromEntries(form)) : null
+    if (items[0]?.currency === 'MYR' && !deliveryAddress) {
+      setError('Enter the recipient name, Malaysian phone number, street address, city, five-digit postcode and state.')
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -88,7 +95,8 @@ export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
       const attempt = saved || crypto.randomUUID()
       localStorage.setItem(key, attempt)
       const response = await fetch('/api/checkout', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, attempt, provider, ...(provider === 'chip' ? { email } : {}) }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items, attempt, provider, deliveryAddress, ...(provider === 'chip' ? { email: form.get('email') } : {}) }),
       })
       const result = await response.json()
       if (!response.ok) {
@@ -119,12 +127,30 @@ export function Cart({ mode, chipEnabled, paidSession, awaitingPayment }: {
     </li>)}</ul>
     <p>Total: <strong>{formatPrice(items.reduce((sum, item) => sum + item.price * item.quantity, 0), items[0].currency)}</strong></p>
     {!mode && !chipAvailable && <p>Checkout is not available for this cart.</p>}
-    {mode && <button type="button" disabled={busy || awaitingPayment}
-      onClick={() => checkout('stripe')}>Pay by card with Stripe{mode === 'test' ? ' (test mode)' : ''}</button>}
-    {chipAvailable && <form className="cart-actions" onSubmit={event => { event.preventDefault(); void checkout('chip') }}>
-      <label>Email for CHIP <input type="email" autoComplete="email" required maxLength={254}
-        value={email} onChange={event => setEmail(event.target.value)} disabled={busy || awaitingPayment} /></label>
-      <button type="submit" disabled={busy || awaitingPayment}>Pay via FPX or DuitNow QR (test mode)</button>
+    {(mode || chipAvailable) && <form method="post" className="staff-form" autoComplete="off" onSubmit={event => {
+      event.preventDefault()
+      const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
+      void checkout(submitter?.value === 'chip' || !mode ? 'chip' : 'stripe', new FormData(event.currentTarget))
+    }}>
+      {items[0].currency === 'MYR' && <fieldset className="staff-form" disabled={busy || awaitingPayment}>
+        <legend>Delivery address · Malaysia</legend>
+        {mode !== 'live' ? <p>Use sample delivery details for test checkout.</p> : chipAvailable && <p>Use sample delivery details if paying with CHIP in test mode.</p>}
+        <label>Recipient name <input name="name" required maxLength={100} /></label>
+        <label>Malaysian phone number <input name="phone" type="tel" required maxLength={24} /></label>
+        <label>Address line 1 <input name="address" required maxLength={100} /></label>
+        <label>Address line 2 (optional) <input name="address2" maxLength={100} /></label>
+        <label>City <input name="city" required maxLength={100} /></label>
+        <label>Postcode <input name="postcode" inputMode="numeric" pattern="[0-9]{5}" required /></label>
+        <label>State <select name="state" defaultValue="" required>
+          <option value="" disabled>Choose a state</option>
+          {shippingStates.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+        </select></label>
+      </fieldset>}
+      {chipAvailable && <label>Email for CHIP only <input name="email" type="email" required maxLength={254} disabled={busy || awaitingPayment} /></label>}
+      <div className="cart-actions">
+        {mode && <button type="submit" value="stripe" formNoValidate disabled={busy || awaitingPayment}>Pay by card with Stripe{mode === 'test' ? ' (test mode)' : ''}</button>}
+        {chipAvailable && <button type="submit" value="chip" disabled={busy || awaitingPayment}>Pay via FPX or DuitNow QR (test mode)</button>}
+      </div>
     </form>}
     {busy && <p role="status">Opening checkout…</p>}
     <p role="alert">{error}</p>
