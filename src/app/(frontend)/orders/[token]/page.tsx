@@ -25,6 +25,8 @@ export default async function TrackOrder({ params }: { params: Promise<{ token: 
     })
   if (!order?.shipping_plan) notFound()
   const booked = shopperShipping(order.easy_parcel)
+  const state = order.easy_parcel as { stage?: string; parcels?: unknown[] } | null
+  const parcels = state?.stage === 'packaged' && Array.isArray(state.parcels) ? state.parcels : order.shipping_plan.parcels
   return <section className="catalog">
     <h1>Order #{order.id}</h1>
     <p>Payment confirmed{order.mode === 'test' ? ' (test mode)' : ''} · {formatPrice(Number(order.amount), order.currency.toUpperCase())}</p>
@@ -32,7 +34,7 @@ export default async function TrackOrder({ params }: { params: Promise<{ token: 
     <p>Save this private link to check your order. Anyone with the link can see this page.</p>
     <h2>Delivery</h2>
     <ol>
-      {order.shipping_plan.parcels.map((_, index) => {
+      {parcels.map((_, index) => {
         const shipment = booked.find(row => row.parcel === index + 1)
         return <li key={index}>Parcel {index + 1}: {shipment ? shipment.status || 'Courier booked' : 'Preparing'}
           {shipment?.awb && <> · Tracking number: <strong>{shipment.awb}</strong></>}

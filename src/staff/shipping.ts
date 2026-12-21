@@ -4,6 +4,7 @@ import type { User } from '@/payload-types'
 import type { DeliveryAddress } from '@/shop/deliveryAddress'
 import type { ShippingPlan } from '@/shop/shippingPlan'
 import { book, contact, easyParcelConfig, quotes, shipmentDetails, type ShippingDraft } from './easyparcel'
+import { assignParcels } from './parcelAssignments'
 import { canFulfill, orderLines } from './fulfillment'
 import type { PackagedShipping, ParcelShipping, Shipping } from './shippingState'
 
@@ -44,14 +45,32 @@ async function updatePlannedShipping(
 ) {
   const current = order.easy_parcel
   if (plan.account !== config.account || (current && (current.stage !== 'packaged' ||
-    current.account !== plan.account || current.parcels.length !== plan.parcels.length))) return 'account'
+    current.account !== plan.account || current.parcels.length !== (current.actual ?? plan.parcels).length))) return 'account'
+  const revision = current?.revision ?? ''
+  if ((form.get('revision') ?? '') !== revision) return 'stale'
+  const command = form.get('command')
+  if (command === 'adjust') {
+    if (order.fulfilled_at || current?.parcels.some(p => p?.stage === 'booked' || p?.stage === 'submitting')) return 'stale'
+    const raw = form.get('assignments')
+    if (typeof raw !== 'string' || raw.length > 16_384) return 'invalidPlan'
+    let input: unknown
+    try { input = JSON.parse(raw) } catch { return 'invalidPlan' }
+    const actual = assignParcels(order.items, input)
+    if (!actual) return 'invalidPlan'
+    const next: PackagedShipping = { stage: 'packaged', account: plan.account, revision: randomUUID(), actual,
+      parcels: actual.map(() => null) }
+    const { rowCount } = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
+      WHERE id = $1 AND status = 'paid' AND mode = $4 AND fulfilled_at IS NULL
+        AND easy_parcel IS NOT DISTINCT FROM $3::jsonb`, [order.id, JSON.stringify(next), current && JSON.stringify(current), config.mode])
+    return rowCount === 1 ? 'adjusted' : 'stale'
+  }
   const rawIndex = form.get('parcel')
   if (typeof rawIndex !== 'string' || !/^\d+$/.test(rawIndex)) return 'invalid'
   const index = Number(rawIndex)
-  const planned = plan.parcels[index]
+  const planned = (current?.actual ?? plan.parcels)[index]
+  const preferred = plan.parcels[index]?.rate ?? plan.parcels[0].rate
   if (!planned) return 'invalid'
   const previous = current?.parcels[index] ?? null
-  const command = form.get('command')
   if ((previous?.key ?? '') !== form.get('quote')) return 'stale'
 
   // Compare and replace only this slot, so simultaneous updates to different parcels are not lost.
@@ -66,9 +85,9 @@ async function updatePlannedShipping(
         AND ($5::boolean OR fulfilled_at IS NULL) AND shipping_plan = $6::jsonb
         AND ((easy_parcel IS NULL AND $8::jsonb IS NOT NULL) OR (
           easy_parcel->>'stage' = 'packaged' AND easy_parcel->>'account' = $9
-          AND easy_parcel #> $2::text[] = $7::jsonb
+          AND coalesce(easy_parcel->>'revision', '') = $10 AND easy_parcel #> $2::text[] = $7::jsonb
         ))`, [order.id, path, JSON.stringify(next), config.mode, allowFulfilled, JSON.stringify(plan),
-      JSON.stringify(expected), initial && JSON.stringify(initial), plan.account])
+      JSON.stringify(expected), initial && JSON.stringify(initial), plan.account, revision])
     return rowCount === 1
   }
 
@@ -79,7 +98,7 @@ async function updatePlannedShipping(
     if (!receiver || !pickupDate(date) || Object.values(parcel).some(n => n <= 0)) return 'invalid'
     const input = { receiver, sender: config.sender, parcel, value: planned.value, content: planned.content }
     const available = await quotes(config, input, date)
-    const selected = available.find(rate => rate.service === planned.rate.service)
+    const selected = available.find(rate => rate.service === preferred.service)
     const rates = selected ? [selected] : available
     const next: ParcelShipping = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel,
       expires: Date.now() + 10 * 60_000, draft: { ...input, rates } }

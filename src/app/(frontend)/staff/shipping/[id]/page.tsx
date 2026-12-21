@@ -4,9 +4,13 @@ import { shippingStates } from '@/shop/deliveryAddress'
 import { contact, easyParcelConfig } from '@/staff/easyparcel'
 import { malaysiaDate, parcelMeasurements, shippingOrder, updateShipping } from '@/staff/shipping'
 import { shipmentLabelUrl } from '@/staff/shippingState'
+import { ParcelEditor } from './parcelEditor'
+import { orderLines } from '@/staff/fulfillment'
 import { staffSession } from '@/staff/session'
 
 const messages: Record<string, string> = {
+  adjusted: 'Actual parcels saved. Verify rates before booking.',
+  invalidPlan: 'Assign every order item exactly once and enter valid sealed parcel measurements.',
   quoted: 'Rates updated. Choose a courier below to book.',
   verified: 'Measurements verified with the original courier. Review the new rate before booking.',
   replacement: 'The original courier is unavailable. Review the available replacements before booking.',
@@ -41,8 +45,12 @@ export default async function ShippingPage({ params, searchParams }: {
   const live = config.mode === 'live'
   const current = order.easy_parcel
   const plan = order.shipping_plan
+  const packaged = current?.stage === 'packaged' ? current : null
+  const revision = packaged?.revision ?? ''
+  const actual = packaged?.actual ?? plan?.parcels
+  const lines = orderLines(order.items)
   const planEnabled = plan?.account === config.account && (!current || (current.stage === 'packaged' &&
-    current.account === config.account && current.parcels.length === plan.parcels.length))
+    current.account === config.account && current.parcels.length === actual?.length))
   const today = malaysiaDate()
   const draft = current?.stage === 'quoted' ? current.draft : undefined
   const receiver = draft?.receiver ?? (order.delivery_address ? contact(order.delivery_address) : null)
@@ -62,17 +70,21 @@ export default async function ShippingPage({ params, searchParams }: {
       {receiver && <p>Deliver to {receiver.name}, {receiver.address_1}{receiver.address_2 && `, ${receiver.address_2}`}, {receiver.postcode} {receiver.city}, {receiver.subdivision_code} · +60{receiver.phone_number}</p>}
       {!receiver && <p>No valid paid delivery address. Booking is blocked.</p>}
       {!planEnabled && <p>{messages.account}</p>}
-      {plan.parcels.map((planned, index) => {
+      {planEnabled && receiver && !order.fulfilled_at && lines.length > 0 &&
+        !packaged?.parcels.some(p => p?.stage === 'booked' || p?.stage === 'submitting') &&
+        <ParcelEditor key={revision} action={action} revision={revision} lines={lines} />}
+      {actual?.map((planned, index) => {
+        const paidRate = plan.parcels[index]?.rate ?? plan.parcels[0].rate
         const state = current?.stage === 'packaged' ? current.parcels[index] : null
         const parcel = state?.parcel ?? planned.parcel
-        const rate = state?.stage === 'quoted' ? state.draft.rates.find(r => r.service === planned.rate.service) : undefined
-        const quotedDate = state?.stage === 'quoted' ? state.draft.rates[0]?.date ?? planned.rate.date : planned.rate.date
+        const rate = state?.stage === 'quoted' ? state.draft.rates.find(r => r.service === paidRate.service) : undefined
+        const quotedDate = state?.stage === 'quoted' ? state.draft.rates[0]?.date ?? paidRate.date : paidRate.date
         const quoteActive = state?.stage === 'quoted' && state.expires > Date.now() && quotedDate >= today
         const labelUrl = state?.stage === 'booked' ? shipmentLabelUrl(state.result.labelUrl) : null
-        const target = <><input type="hidden" name="parcel" value={index} /><input type="hidden" name="quote" value={state?.key ?? ''} /></>
+        const target = <><input type="hidden" name="revision" value={revision} /><input type="hidden" name="parcel" value={index} /><input type="hidden" name="quote" value={state?.key ?? ''} /></>
         return <section key={index}>
-          <h3>Parcel {index + 1} · {planned.carton}</h3>
-          <p>Paid courier: {planned.rate.name} · RM {planned.rate.price.toFixed(2)} · {planned.rate.date}</p>
+          <h3>Parcel {index + 1} · {'carton' in planned ? String(planned.carton) : 'Actual parcel'}</h3>
+          <p>{packaged?.actual ? 'Original courier' : 'Paid courier'}: {paidRate.name}{!packaged?.actual && ` · RM ${paidRate.price.toFixed(2)} · ${paidRate.date}`}</p>
           <p>{parcel.weight} kg · {parcel.length} × {parcel.width} × {parcel.height} cm</p>
           {state?.stage === 'booked' ? <>
             <p>Booked with {state.service} · EasyParcel order: {state.result.order} · Shipment: {state.result.shipment}</p>

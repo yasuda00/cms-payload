@@ -36,7 +36,7 @@ export async function fulfillOrder(payload: Payload, user: User, id: number) {
           AND jsonb_typeof(easy_parcel->'parcels') = 'array'
           AND jsonb_typeof(to_jsonb(orders)#>'{shipping_plan,parcels}') = 'array'
         THEN jsonb_array_length(easy_parcel->'parcels') > 0
-          AND jsonb_array_length(easy_parcel->'parcels') = jsonb_array_length(to_jsonb(orders)#>'{shipping_plan,parcels}')
+          AND jsonb_array_length(easy_parcel->'parcels') = jsonb_array_length(coalesce(easy_parcel->'actual', to_jsonb(orders)#>'{shipping_plan,parcels}'))
           AND NOT EXISTS (
             SELECT FROM jsonb_array_elements(easy_parcel->'parcels') AS p(parcel)
             WHERE parcel->>'stage' IS DISTINCT FROM 'booked'

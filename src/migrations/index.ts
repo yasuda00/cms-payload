@@ -10,6 +10,7 @@ import * as migration_20261221_134043_easyparcel_shipping from './20261221_13404
 import * as migration_20261221_162915 from './20261221_162915';
 import * as migration_20261221_172823_catalog_packing from './20261221_172823_catalog_packing';
 import * as migration_20261221_173054_shopper_shipping_orders from './20261221_173054_shopper_shipping_orders';
+import * as migration_20261221_180132_shipping_cartons from './20261221_180132_shipping_cartons';
 
 export const migrations = [
   {
@@ -70,6 +71,11 @@ export const migrations = [
   {
     up: migration_20261221_173054_shopper_shipping_orders.up,
     down: migration_20261221_173054_shopper_shipping_orders.down,
-    name: '20261221_173054_shopper_shipping_orders'
+    name: '20261221_173054_shopper_shipping_orders',
+  },
+  {
+    up: migration_20261221_180132_shipping_cartons.up,
+    down: migration_20261221_180132_shipping_cartons.down,
+    name: '20261221_180132_shipping_cartons'
   },
 ];

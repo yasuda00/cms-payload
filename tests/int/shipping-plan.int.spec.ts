@@ -57,9 +57,9 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
     return envelope([{ order_details: { order_number: `order-${service}` },
       shipments: [{ status: 'success', shipment_number: `shipment-${service}` }] }])
   }))
-  const submit = (id: number, index: number, command: string, quote = '', service = '') => {
+  const submit = (id: number, index: number, command: string, quote = '', service = '', revision = '') => {
     const form = new FormData()
-    Object.entries({ ...parcel, date, command, quote, service, parcel: index }).forEach(([key, value]) => form.set(key, String(value)))
+    Object.entries({ ...parcel, date, command, quote, service, revision, parcel: index }).forEach(([key, value]) => form.set(key, String(value)))
     return updateShipping(payload, operator, id, form)
   }
   const state = async (id: number) => {
@@ -98,6 +98,35 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
     expect(await fulfillOrder(payload, operator, 2)).toBe(false)
     expect(shopperShipping(await state(2))).toEqual([])
     expect(submissions).toEqual(['original', 'alternative', 'original'])
+    await client.query(`INSERT INTO orders (id, amount, delivery_address, shipping_plan, items)
+      VALUES (4, 5000, $1, $2, $3)`, [receiver, plan, JSON.stringify([{ name: 'Sample', quantity: 2, unitAmount: 1500 }])])
+    const adjust = (quantities: number[][], revision = '') => {
+      const form = new FormData()
+      form.set('command', 'adjust')
+      form.set('revision', revision)
+      form.set('assignments', JSON.stringify(quantities.map(counts => ({ ...parcel, quantities: counts }))))
+      return updateShipping(payload, operator, 4, form)
+    }
+    expect(await adjust([[1]])).toBe('invalidPlan')
+    expect(await adjust([[1], [2]])).toBe('invalidPlan')
+    expect(await adjust([[2]])).toBe('adjusted')
+    const combined = await state(4)
+    expect(combined.actual).toEqual([{ parcel, value: 30, content: '2 × Sample' }])
+    expect(await submit(4, 0, 'quote')).toBe('stale')
+    expect(await adjust([[1], [1]], combined.revision)).toBe('adjusted')
+    const split = await state(4)
+    expect(split.actual).toHaveLength(2)
+    expect(await adjust([[2]], split.revision)).toBe('adjusted')
+    const final = await state(4)
+    expect(await submit(4, 0, 'quote', '', '', final.revision)).toBe('replacement')
+    const quoteKey = (await state(4)).parcels[0]!.key
+    uncertain = false
+    expect(await submit(4, 0, 'book', quoteKey, 'alternative', final.revision)).toBe('booked')
+    expect(await adjust([[1], [1]], final.revision)).toBe('stale')
+    expect(await fulfillOrder(payload, operator, 4)).toBe(true)
+    const adjustedOrder = await shippingOrder(payload, operator, 4, 'test')
+    expect(adjustedOrder?.shipping_plan).toEqual(plan)
+    expect(Number(adjustedOrder?.amount)).toBe(5000)
   } finally {
     await client.query('DROP TABLE IF EXISTS pg_temp.orders')
     client.release()

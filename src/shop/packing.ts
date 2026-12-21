@@ -21,7 +21,7 @@ type Carton = { name: string; inner: Dimensions; outer: Dimensions; tare: number
 type Item = { name: string; amount: number; weight: number; rotations: Dimensions[] }
 type Row = { lengthLeft: number; width: number }
 
-const MAX_CARTONS = 32
+export const MAX_CARTONS = 32
 const SCALE = 1000
 const AXES = [[0, 1, 2], [1, 0, 2], [0, 2, 1], [2, 0, 1], [1, 2, 0], [2, 1, 0]] as const
 
@@ -59,14 +59,16 @@ export function isPackingSpec(value: unknown): boolean {
 function parseCarton(value: unknown): Carton | null {
   const data = record(value)
   const name = data?.name
-  const inner = dimensions(record(data?.inner))
-  const outer = dimensions(record(data?.outer))
+  const inner = dimensions(record(data?.inner)) ?? dimensions({ length: data?.innerLength, width: data?.innerWidth, height: data?.innerHeight })
+  const outer = dimensions(record(data?.outer)) ?? dimensions({ length: data?.outerLength, width: data?.outerWidth, height: data?.outerHeight })
   const tare = measure(data?.tareWeight)
   const max = measure(data?.maxWeight)
   if (typeof name !== 'string' || !name || name.trim() !== name || !inner || !outer || !tare ||
       !max || max <= tare || inner.some((side, i) => side > outer[i])) return null
   return { name, inner, outer, tare, max }
 }
+
+export const isShippingCarton = (value: unknown) => parseCarton(value) !== null
 
 function fillCarton(carton: Carton, items: Item[]) {
   const [length, width, height] = carton.inner
@@ -113,6 +115,8 @@ export function packOrder(units: PackingUnit[], cartons: unknown): PackedParcel[
     names.add(carton.name)
   }
 
+  const volume = (box: Carton) => box.outer[0] * box.outer[1] * box.outer[2]
+  boxes.sort((a, b) => volume(a) - volume(b) || a.tare - b.tare || (a.name < b.name ? -1 : 1))
   let orderValue = 0
   let items: Item[] = []
   for (const unit of units) {

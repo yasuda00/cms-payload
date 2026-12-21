@@ -130,6 +130,7 @@ export default async function StaffPage({ searchParams }: {
     </section>}
     {fulfillment && <section id="fulfillment">
       <h2>Order fulfillment</h2>
+      <p><Link href="/staff/cartons">Manage shipping cartons</Link></p>
       <p>{fulfillmentMode === 'live' ? 'Live orders only.' : 'Test orders only.'} Marking an order fulfilled does not change payment, inventory, or shipping.</p>
       {fulfillment.docs.length ? <ul className="staff-list">{fulfillment.docs.map(order => {
         const lines = orderLines(order.items)

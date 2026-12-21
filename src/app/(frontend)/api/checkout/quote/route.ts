@@ -3,6 +3,7 @@ import config from '@/payload.config'
 import { checkoutItems, checkoutLines, CheckoutInputError } from '@/shop/checkoutLines'
 import { parseDeliveryAddress } from '@/shop/deliveryAddress'
 import { shippingOptions } from '@/shop/shippingQuote'
+import { MAX_CARTONS } from '@/shop/packing'
 import { shopperShippingEnabled } from '@/shop/shippingEnabled'
 import { checkoutConfig } from '@/shop/stripe'
 import { chipConfig } from '@/shop/chip'
@@ -24,9 +25,13 @@ export async function POST(request: Request) {
   const address = parseDeliveryAddress(input?.deliveryAddress)
   if (!checkoutItems(input?.items) || !address) return error('Enter valid cart and delivery details.', 400)
   try {
-    const { lines, packing, currency, amount } = await checkoutLines(await getPayload({ config }), input.items)
+    const payload = await getPayload({ config })
+    const { lines, packing, currency, amount } = await checkoutLines(payload, input.items)
     if (currency !== 'myr') return error('Shipping checkout is available for MYR carts only.', 422)
-    const options = await shippingOptions(shipping, lines, packing, address)
+    const { docs: cartons } = await payload.find({ collection: 'shipping-cartons', overrideAccess: true, depth: 0,
+      where: { active: { equals: true } }, limit: MAX_CARTONS + 1 })
+    if (!cartons.length || cartons.length > MAX_CARTONS) return error('Delivery is temporarily unavailable. Please contact the store.', 503)
+    const options = await shippingOptions(shipping, lines, packing, address, cartons)
     if (!options.length) return error('No delivery option is available for this cart and address.', 422)
     return Response.json({ options, subtotal: amount }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (cause) {

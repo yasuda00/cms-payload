@@ -27,10 +27,9 @@ export function verifyShippingQuote(id: unknown, lines: OrderLine[], address: De
 }
 
 export async function shippingOptions(config: NonNullable<ReturnType<typeof easyParcelConfig>>, lines: OrderLine[],
-  units: PackingUnit[], address: DeliveryAddress) {
+  units: PackingUnit[], address: DeliveryAddress, cartons: unknown[]) {
   const receiver = contact(address)
   if (!receiver) return []
-  const cartons: unknown = JSON.parse(process.env.SHIPPING_CARTONS || '[]')
   const parcels = packOrder(units, cartons)
   if (!parcels?.length || parcels.length > 10) return []
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'short' })

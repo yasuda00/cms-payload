@@ -71,6 +71,7 @@ export interface Config {
     media: Media;
     categories: Category;
     products: Product;
+    'shipping-cartons': ShippingCarton;
     orders: Order;
     'staff-policies': StaffPolicy;
     'staff-requests': StaffRequest;
@@ -85,6 +86,7 @@ export interface Config {
     media: MediaSelect<false> | MediaSelect<true>;
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     products: ProductsSelect<false> | ProductsSelect<true>;
+    'shipping-cartons': ShippingCartonsSelect<false> | ShippingCartonsSelect<true>;
     orders: OrdersSelect<false> | OrdersSelect<true>;
     'staff-policies': StaffPoliciesSelect<false> | StaffPoliciesSelect<true>;
     'staff-requests': StaffRequestsSelect<false> | StaffRequestsSelect<true>;
@@ -239,6 +241,49 @@ export interface Product {
         id?: string | null;
       }[]
     | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "shipping-cartons".
+ */
+export interface ShippingCarton {
+  id: number;
+  name: string;
+  /**
+   * Centimetres (cm)
+   */
+  innerLength: number;
+  /**
+   * Centimetres (cm)
+   */
+  innerWidth: number;
+  /**
+   * Centimetres (cm)
+   */
+  innerHeight: number;
+  /**
+   * Centimetres (cm)
+   */
+  outerLength: number;
+  /**
+   * Centimetres (cm)
+   */
+  outerWidth: number;
+  /**
+   * Centimetres (cm)
+   */
+  outerHeight: number;
+  /**
+   * Kilograms (kg)
+   */
+  tareWeight: number;
+  /**
+   * Kilograms (kg)
+   */
+  maxWeight: number;
+  active?: boolean | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -488,6 +533,24 @@ export interface ProductsSelect<T extends boolean = true> {
         inventory?: T;
         id?: T;
       };
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "shipping-cartons_select".
+ */
+export interface ShippingCartonsSelect<T extends boolean = true> {
+  name?: T;
+  innerLength?: T;
+  innerWidth?: T;
+  innerHeight?: T;
+  outerLength?: T;
+  outerWidth?: T;
+  outerHeight?: T;
+  tareWeight?: T;
+  maxWeight?: T;
+  active?: T;
   updatedAt?: T;
   createdAt?: T;
 }

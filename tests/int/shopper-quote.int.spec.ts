@@ -24,13 +24,11 @@ it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
   vi.stubEnv('EASYPARCEL_SANDBOX_ACCOUNT_ID', '123')
   vi.stubEnv('EASYPARCEL_SANDBOX_TOKEN', 'sandbox_fixture')
   vi.stubEnv('EASYPARCEL_SANDBOX_SENDER', JSON.stringify({ ...address, postcode: '11950', state: 'MY-07' }))
-  vi.stubEnv('SHIPPING_CARTONS', JSON.stringify([{ name: 'Demo carton',
-    inner: { length: 20, width: parcels === 1 ? 20 : 10, height: 10 },
-    outer: { length: 21, width: parcels === 1 ? 21 : 11, height: 11 }, tareWeight: 0.25, maxWeight: 5,
-  }]))
+  const carton = { name: 'Demo carton', innerLength: 20, innerWidth: parcels === 1 ? 20 : 10, innerHeight: 10,
+    outerLength: 21, outerWidth: parcels === 1 ? 21 : 11, outerHeight: 11, tareWeight: 0.25, maxWeight: 5 }
   const packing = { weight: 1, length: 20, width: 10, height: 10 }
   const items = [1, 2].map(id => ({ productId: id, variantId: null, quantity: 1, price: 2000, currency: 'MYR', name: `Item ${id}` }))
-  find.mockResolvedValue({ docs: items.map(item => ({ ...item, id: item.productId, packing })) })
+  find.mockImplementation(async ({ collection }) => ({ docs: collection === 'shipping-cartons' ? [carton] : items.map(item => ({ ...item, id: item.productId, packing })) }))
   const provider = vi.fn(async () => Response.json({ status_code: 200, data: [{ status: 'success', quotations: [{
     courier: { service_id: 'EP-test', service_name: 'Test courier', is_pickup: true, is_dropoff: false, unavailable_collection_dates: [] },
     pricing: { currency: 'MYR', total_amount: 8.5, seller_payable_amount: 8.5 },

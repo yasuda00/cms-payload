@@ -1,3 +1,4 @@
+import type { ActualParcel } from './parcelAssignments'
 import type { Shipment, ShippingDraft } from './easyparcel'
 
 type ShipmentWithLabel = Shipment & { labelUrl?: string }
@@ -9,7 +10,7 @@ export type Shipping = { account: string; key: string } & (
 )
 
 export type ParcelShipping = Shipping & { parcel: ShippingDraft['parcel'] }
-export type PackagedShipping = { stage: 'packaged'; account: string; parcels: (ParcelShipping | null)[] }
+export type PackagedShipping = { stage: 'packaged'; account: string; parcels: (ParcelShipping | null)[]; actual?: ActualParcel[]; revision?: string }
 
 export function shipmentLabelUrl(value: unknown) {
   if (typeof value !== 'string') return null

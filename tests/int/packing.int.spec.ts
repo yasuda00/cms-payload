@@ -44,7 +44,10 @@ it('fails closed for unshippable items, missing measurements, invalid cartons or
   expect(packOrder(Array(21).fill(unit), [carton])).toBeNull()
 })
 
-it('uses the first carton in configured order when multiple cartons can fit the same items', () => {
-  expect(packOrder([unit], [{ ...carton, name: 'first' }, carton])?.map(p => p.carton)).toEqual(['first'])
+it('chooses the smallest fitting carton regardless of configuration order', () => {
+  const large = { ...carton, name: 'large', outer: { ...outer, width: 20 } }
+  for (const boxes of [[large, carton], [carton, large]]) {
+    expect(packOrder([unit], boxes)?.map(p => p.carton)).toEqual(['flat'])
+  }
   expect(packOrder([unit], [{ ...carton, maxWeight: 0.4 }, { ...carton, name: 'second' }])?.map(p => p.carton)).toEqual(['second'])
 })
