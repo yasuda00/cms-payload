@@ -5,6 +5,7 @@ import { contact, easyParcelConfig } from '@/staff/easyparcel'
 import { malaysiaDate, parcelMeasurements, shippingOrder, updateShipping } from '@/staff/shipping'
 import { shipmentLabelUrl } from '@/staff/shippingState'
 import { ParcelEditor } from './parcelEditor'
+import { PickupReview } from './pickupReview'
 import { orderLines } from '@/staff/fulfillment'
 import { staffSession } from '@/staff/session'
 
@@ -12,8 +13,9 @@ const messages: Record<string, string> = {
   adjusted: 'Actual parcels saved. Verify rates before booking.',
   invalidPlan: 'Assign every order item exactly once and enter valid sealed parcel measurements.',
   quoted: 'Rates updated. Choose a courier below to book.',
-  verified: 'Measurements verified with the original courier. Review the new rate before booking.',
-  replacement: 'The original courier is unavailable. Review the available replacements before booking.',
+  pickupReview: 'Rates updated. Review the courier and total before booking.',
+  arranged: 'Pickup booked for all parcels in this review.',
+  partiallyBooked: 'Some parcels were booked. Check the unconfirmed references in EasyParcel before taking further action.',
   account: 'The paid plan or saved shipment does not match the configured EasyParcel account. Do not rebook.',
   invalid: 'Check the recipient, parcel measurements, and pickup date.',
   stale: 'This request is no longer current. Reload and review the order before trying again.',
@@ -58,9 +60,18 @@ export default async function ShippingPage({ params, searchParams }: {
   const action = changeShipping.bind(null, order.id)
   const { result } = await searchParams
   const message = typeof result === 'string' && Object.hasOwn(messages, result) ? messages[result] : null
+  const remaining = plan && actual ? actual.flatMap((item, index) => {
+    const state = packaged?.parcels[index]
+    if (state?.stage === 'booked' || state?.stage === 'submitting') return []
+    return [{ index, parcel: state?.parcel ?? item.parcel, quote: state?.stage === 'quoted' ? state : null,
+      original: (plan.parcels[index] ?? plan.parcels[0]).rate.service }]
+  }) : []
+  const pickupDate = packaged?.pickupDate
+  const reviewActive = pickupDate && pickupDate >= today && remaining.every(p =>
+    p.quote && p.quote.expires > Date.now() && p.quote.draft.rates.every(rate => rate.date === pickupDate))
   return <div className="catalog staff-portal">
     <Link href="/staff#fulfillment">Back to fulfillment</Link>
-    <h1>EasyParcel shipping · Order #{order.id}</h1>
+    <h1>Arrange shipping · Order #{order.id}</h1>
     <p>{live ? 'Live shipping. Booking charges the live EasyParcel account and creates a real shipment.' :
       'Sandbox only. Use sample contact details, not real customer information.'}</p>
     {message && <p role="status">{message}</p>}
@@ -77,9 +88,7 @@ export default async function ShippingPage({ params, searchParams }: {
         const paidRate = plan.parcels[index]?.rate ?? plan.parcels[0].rate
         const state = current?.stage === 'packaged' ? current.parcels[index] : null
         const parcel = state?.parcel ?? planned.parcel
-        const rate = state?.stage === 'quoted' ? state.draft.rates.find(r => r.service === paidRate.service) : undefined
-        const quotedDate = state?.stage === 'quoted' ? state.draft.rates[0]?.date ?? paidRate.date : paidRate.date
-        const quoteActive = state?.stage === 'quoted' && state.expires > Date.now() && quotedDate >= today
+
         const labelUrl = state?.stage === 'booked' ? shipmentLabelUrl(state.result.labelUrl) : null
         const target = <><input type="hidden" name="revision" value={revision} /><input type="hidden" name="parcel" value={index} /><input type="hidden" name="quote" value={state?.key ?? ''} /></>
         return <section key={index}>
@@ -93,31 +102,30 @@ export default async function ShippingPage({ params, searchParams }: {
             {planEnabled && <form action={action}>{target}<button name="command" value="refresh">Refresh tracking</button></form>}
           </> : state?.stage === 'submitting' ? <p>
             Booking not confirmed. Look up reference {state.key} in the matching EasyParcel account. Do not rebook this parcel.
-          </p> : planEnabled && receiver && !order.fulfilled_at && <>
-            <form action={action} className="staff-form">
-              {target}
-              <label>Pickup date <input name="date" type="date" min={today} defaultValue={quotedDate < today ? today : quotedDate} required /></label>
-              {parcelMeasurements.map(key => <label key={key}>
-                {key[0].toUpperCase() + key.slice(1)} ({key === 'weight' ? 'kg' : 'cm'})
-                <input name={key} type="number" min="0.001" max="9999.999" step="0.001" defaultValue={parcel[key]} required />
-              </label>)}
-              <button name="command" value="quote">Verify measurements and get rate</button>
-            </form>
-            {quoteActive && (state.draft.rates.length ? <form action={action} className="staff-form">
-              {target}
-              {rate ? <>
-                <input type="hidden" name="service" value={rate.service} />
-                <p>Verified rate: {rate.name} · RM {rate.price.toFixed(2)} · {rate.date}</p>
-              </> : <label>Original courier unavailable. Choose a replacement <select name="service" required defaultValue="">
-                <option value="" disabled>Choose a courier</option>
-                {state.draft.rates.map(r => <option key={r.service} value={r.service}>{r.name} · RM {r.price.toFixed(2)} · {r.date}</option>)}
-              </select></label>}
-              <button name="command" value="book">Book {live ? 'live' : 'sandbox'} parcel {index + 1}</button>
-            </form> : <p>No eligible pickup service. Try another pickup date.</p>)}
-            {state?.stage === 'quoted' && !quoteActive && <p>The rate expired. Verify measurements again before booking.</p>}
-          </>}
+          </p> : null}
         </section>
       })}
+      {planEnabled && receiver && !order.fulfilled_at && remaining.length > 0 && <>
+        <form key={revision} action={action} className="staff-form">
+          <h3>Confirm packed parcels</h3>
+          <p>Check each sealed parcel’s measurements before getting pickup rates. If you edit the measurements or date, review fresh rates before booking.</p>
+          <input type="hidden" name="revision" value={revision} />
+          <label>Pickup date <input name="date" type="date" min={today} defaultValue={pickupDate && pickupDate >= today ? pickupDate : today} required /></label>
+          {remaining.map(({ index, parcel }) => <fieldset key={index}>
+            <legend>Parcel {index + 1}</legend>
+            {parcelMeasurements.map(key => <label key={key}>
+              {key[0].toUpperCase() + key.slice(1)} ({key === 'weight' ? 'kg' : 'cm'})
+              <input name={`${key}-${index}`} type="number" min="0.001" max="9999.999" step="0.001" defaultValue={parcel[key]} required />
+            </label>)}
+          </fieldset>)}
+          <button name="command" value="quotePickup">Review pickup rates</button>
+        </form>
+        {reviewActive ? <PickupReview key={revision} action={action} revision={revision} date={pickupDate}
+          paid={plan.shippingAmount} live={live} allParcels={remaining.length === actual?.length}
+          parcels={remaining.map(({ index, quote, original }) => ({ index, rates: quote!.draft.rates,
+            preferred: quote!.draft.rates.find(rate => rate.service === original)?.service ?? '' }))} /> :
+          pickupDate && <p>Get fresh pickup rates before booking the remaining parcels.</p>}
+      </>}
       {order.fulfilled_at ? <p>This order is already fulfilled.</p> : <p>Fulfillment requires a confirmed booking for every parcel.</p>}
     </section> : current?.stage === 'packaged' ? <p>{messages.account}</p> : current?.stage === 'booked' ? <section>
       <h2>{current.service}</h2>

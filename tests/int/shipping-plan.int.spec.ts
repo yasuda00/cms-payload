@@ -36,6 +36,7 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
   vi.stubEnv('EASYPARCEL_SANDBOX_SENDER', JSON.stringify(receiver))
   const submissions: string[] = []
   let uncertain = false
+  let uncertainService = ''
   vi.stubGlobal('fetch', vi.fn(async (url: string, opts: RequestInit) => {
     const body = JSON.parse(String(opts.body))
     const envelope = (data: unknown) => Response.json({ status_code: 200, data })
@@ -53,7 +54,7 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
     expect(url).toMatch(/\/submit_orders$/)
     const service = body.shipment[0].service_id
     submissions.push(service)
-    if (uncertain) throw new Error('fixture timeout')
+    if (uncertain || service === uncertainService) throw new Error('fixture timeout')
     return envelope([{ order_details: { order_number: `order-${service}` },
       shipments: [{ status: 'success', shipment_number: `shipment-${service}` }] }])
   }))
@@ -127,6 +128,34 @@ it('preserves parcel-level CAS, explicit replacement, uncertainty, and pre-migra
     const adjustedOrder = await shippingOrder(payload, operator, 4, 'test')
     expect(adjustedOrder?.shipping_plan).toEqual(plan)
     expect(Number(adjustedOrder?.amount)).toBe(5000)
+
+    await client.query(`INSERT INTO orders (id, amount, delivery_address, shipping_plan)
+      VALUES (5, 5000, $1, $2), (6, 5000, $1, $2)`, [receiver, plan])
+    const pickup = (id: number, fields: Record<string, string>) => {
+      const data = new FormData()
+      Object.entries(fields).forEach(([k, v]) => data.set(k, v))
+      return updateShipping(payload, operator, id, data)
+    }
+    const packed = Object.fromEntries([0, 1].flatMap(i => Object.entries(parcel).map(([k, v]) => [`${k}-${i}`, String(v)])))
+    for (const id of [5, 6]) {
+      const before = submissions.length
+      expect(await pickup(id, { command: 'quotePickup', date, ...packed })).toBe('pickupReview')
+      expect(submissions).toHaveLength(before)
+      const review = await state(id)
+      const booking = { command: 'bookPickup', revision: review.revision!, 'service-0': 'original', 'service-1': 'alternative' }
+      expect(await pickup(id, { ...booking, 'service-1': '' })).toBe('stale')
+      expect(await pickup(id, { ...booking, revision: '' })).toBe('stale')
+      expect(submissions).toHaveLength(before)
+      if (id === 6) uncertainService = 'alternative'
+      const expected = id === 5 ? 'arranged' : 'partiallyBooked'
+      expect((await Promise.all([pickup(id, booking), pickup(id, booking)])).sort()).toEqual([expected, 'stale'])
+      expect(submissions.slice(before).sort()).toEqual(['alternative', 'original'])
+      expect(await pickup(id, booking)).toBe('stale')
+      expect(submissions).toHaveLength(before + 2)
+      expect((await state(id)).parcels.map(p => p?.stage)).toEqual(['booked', id === 5 ? 'booked' : 'submitting'])
+      expect(await fulfillOrder(payload, operator, id)).toBe(id === 5)
+      expect(Number((await shippingOrder(payload, operator, id, 'test'))?.amount)).toBe(5000)
+    }
   } finally {
     await client.query('DROP TABLE IF EXISTS pg_temp.orders')
     client.release()

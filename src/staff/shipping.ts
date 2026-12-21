@@ -13,9 +13,9 @@ type ShippingOrder = { id: number; amount: string; items: unknown; easy_parcel: 
 
 export const parcelMeasurements = ['weight', 'length', 'width', 'height'] as const
 
-function measurements(form: FormData) {
+function measurements(form: FormData, suffix = '') {
   return Object.fromEntries(parcelMeasurements.map(key => {
-    const raw = form.get(key)
+    const raw = form.get(`${key}${suffix}`)
     return [key, typeof raw === 'string' && /^\d{1,4}(\.\d{1,3})?$/.test(raw) ? Number(raw) : 0]
   })) as ShippingDraft['parcel']
 }
@@ -49,6 +49,61 @@ async function updatePlannedShipping(
   const revision = current?.revision ?? ''
   if ((form.get('revision') ?? '') !== revision) return 'stale'
   const command = form.get('command')
+  const parcels = current?.parcels ?? plan.parcels.map(() => null)
+  const actualParcels = current?.actual ?? plan.parcels
+  const unbooked = parcels.flatMap((p, i) => !p || p.stage === 'quoted' ? [i] : [])
+  const savePlan = async (next: PackagedShipping) => {
+    const { rowCount } = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
+      WHERE id = $1 AND status = 'paid' AND mode = $4 AND lower(currency) = 'myr' AND fulfilled_at IS NULL
+        AND easy_parcel IS NOT DISTINCT FROM $3::jsonb AND shipping_plan = $5::jsonb`,
+    [order.id, JSON.stringify(next), current && JSON.stringify(current), config.mode, JSON.stringify(plan)])
+    return rowCount === 1
+  }
+  if (command === 'quotePickup' && !order.fulfilled_at && unbooked.length) {
+    const receiver = order.delivery_address && contact(order.delivery_address)
+    const date = form.get('date')
+    const sizes = unbooked.map(i => measurements(form, `-${i}`))
+    if (!receiver || !pickupDate(date) || sizes.some(size => Object.values(size).some(n => n <= 0))) return 'invalid'
+    const next = [...parcels]
+    await Promise.all(unbooked.map(async (i, j) => {
+      const input = { sender: config.sender, receiver, parcel: sizes[j], value: actualParcels[i].value, content: actualParcels[i].content }
+      const available = await quotes(config, input, date)
+      const preferred = available.find(rate => rate.service === (plan.parcels[i] ?? plan.parcels[0]).rate.service)
+      next[i] = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel: sizes[j],
+        expires: Date.now() + 10 * 60_000, draft: { ...input, rates: preferred ? [preferred] : available } }
+    }))
+    return await savePlan({ ...current, stage: 'packaged', account: plan.account, revision: randomUUID(), pickupDate: date, parcels: next }) ? 'pickupReview' : 'stale'
+  }
+  if (command === 'bookPickup') {
+    if (!current?.pickupDate || !pickupDate(current.pickupDate) || order.fulfilled_at || !unbooked.length) return 'stale'
+    const now = Date.now()
+    const next = [...parcels]
+    const jobs = []
+    for (const i of unbooked) {
+      const quote = parcels[i]
+      if (quote?.stage !== 'quoted' || quote.expires <= now) return 'stale'
+      const rate = quote.draft.rates.find(r => r.service === form.get(`service-${i}`) && r.date === current.pickupDate)
+      if (!rate) return 'stale'
+      const claim = { stage: 'submitting', account: plan.account, key: quote.key, service: rate.name,
+        staff: user.id, parcel: quote.parcel } as const
+      next[i] = claim
+      jobs.push({ i, rate, quote, claim })
+    }
+    // Claim the reviewed set before dispatch, then record each result independently.
+    if (!await savePlan({ ...current, parcels: next })) return 'stale'
+    const results = await Promise.all(jobs.map(async ({ i, rate, quote, claim }) => {
+      try {
+        const result = await book(config, quote.draft, rate, claim.key)
+        const path = ['parcels', String(i)]
+        const { rowCount } = await payload.db.pool.query(`UPDATE orders
+          SET easy_parcel = jsonb_set(easy_parcel, $2::text[], $3::jsonb, false), updated_at = now()
+          WHERE id = $1 AND easy_parcel #> $2::text[] = $4::jsonb`,
+        [order.id, path, JSON.stringify({ ...claim, stage: 'booked', result }), JSON.stringify(claim)])
+        return rowCount === 1
+      } catch { return false }
+    }))
+    return results.every(Boolean) ? 'arranged' : results.some(Boolean) ? 'partiallyBooked' : 'unconfirmed'
+  }
   if (command === 'adjust') {
     if (order.fulfilled_at || current?.parcels.some(p => p?.stage === 'booked' || p?.stage === 'submitting')) return 'stale'
     const raw = form.get('assignments')
@@ -59,10 +114,7 @@ async function updatePlannedShipping(
     if (!actual) return 'invalidPlan'
     const next: PackagedShipping = { stage: 'packaged', account: plan.account, revision: randomUUID(), actual,
       parcels: actual.map(() => null) }
-    const { rowCount } = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
-      WHERE id = $1 AND status = 'paid' AND mode = $4 AND fulfilled_at IS NULL
-        AND easy_parcel IS NOT DISTINCT FROM $3::jsonb`, [order.id, JSON.stringify(next), current && JSON.stringify(current), config.mode])
-    return rowCount === 1 ? 'adjusted' : 'stale'
+    return await savePlan(next) ? 'adjusted' : 'stale'
   }
   const rawIndex = form.get('parcel')
   if (typeof rawIndex !== 'string' || !/^\d+$/.test(rawIndex)) return 'invalid'
@@ -91,7 +143,7 @@ async function updatePlannedShipping(
     return rowCount === 1
   }
 
-  if (command === 'quote' && !order.fulfilled_at && (!previous || previous.stage === 'quoted')) {
+  if (command === 'quote' && !current?.pickupDate && !order.fulfilled_at && (!previous || previous.stage === 'quoted')) {
     const receiver = order.delivery_address && contact(order.delivery_address)
     const parcel = measurements(form)
     const date = form.get('date')
@@ -105,7 +157,7 @@ async function updatePlannedShipping(
     return await save(previous, next) ? selected ? 'verified' : 'replacement' : 'stale'
   }
 
-  if (command === 'book' && !order.fulfilled_at && previous?.stage === 'quoted' && previous.expires > Date.now()) {
+  if (command === 'book' && !current?.pickupDate && !order.fulfilled_at && previous?.stage === 'quoted' && previous.expires > Date.now()) {
     const rate = previous.draft.rates.find(r => r.service === form.get('service'))
     if (!rate || rate.date < malaysiaDate()) return 'stale'
     const pending = { stage: 'submitting', account: plan.account, key: previous.key, service: rate.name,

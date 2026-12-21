@@ -10,7 +10,7 @@ export type Shipping = { account: string; key: string } & (
 )
 
 export type ParcelShipping = Shipping & { parcel: ShippingDraft['parcel'] }
-export type PackagedShipping = { stage: 'packaged'; account: string; parcels: (ParcelShipping | null)[]; actual?: ActualParcel[]; revision?: string }
+export type PackagedShipping = { stage: 'packaged'; account: string; parcels: (ParcelShipping | null)[]; actual?: ActualParcel[]; revision?: string; pickupDate?: string }
 
 export function shipmentLabelUrl(value: unknown) {
   if (typeof value !== 'string') return null

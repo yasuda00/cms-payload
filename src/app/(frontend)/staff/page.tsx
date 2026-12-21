@@ -139,7 +139,7 @@ export default async function StaffPage({ searchParams }: {
           <p>{order.provider === 'stripe' ? 'Stripe' : 'CHIP'} · Paid</p>
           {lines.length ? <ul>{lines.map(({ name, quantity }, index) =>
             <li key={index}>{quantity} × {name}</li>)}</ul> : <p>Item details unavailable.</p>}
-          {shipping && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>EasyParcel shipping</Link>}
+          {shipping && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>Arrange shipping</Link>}
           <form action={markOrderFulfilled} className="cart-actions" aria-label={`Fulfill order ${order.id}`}>
             <input type="hidden" name="id" value={order.id} />
             <button>Mark fulfilled</button>
