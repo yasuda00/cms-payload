@@ -9,9 +9,9 @@ const messages: Record<string, string> = {
   invalid: 'Check the recipient, parcel measurements, and pickup date.',
   stale: 'This request is no longer current. Reload and review the order before trying again.',
   error: 'EasyParcel is unavailable or rejected the request.',
-  booked: 'Sandbox shipment booked.',
+  booked: 'Shipment booked.',
   refreshed: 'Tracking updated.',
-  unconfirmed: 'Booking was not confirmed. Check the EasyParcel sandbox account before taking further action.',
+  unconfirmed: 'Booking was not confirmed. Check the matching EasyParcel account before taking further action.',
 }
 
 async function changeShipping(id: number, form: FormData) {
@@ -30,37 +30,43 @@ export default async function ShippingPage({ params, searchParams }: {
   if (!user) redirect('/staff')
   const { id } = await params
   const config = easyParcelConfig()
-  const order = config && /^\d+$/.test(id) && await shippingOrder(payload, user, Number(id))
+  if (!config) notFound()
+  const order = /^\d+$/.test(id) && await shippingOrder(payload, user, Number(id), config.mode)
   if (!order) notFound()
+  const live = config.mode === 'live'
   const current = order.easy_parcel
   const draft = current?.stage === 'quoted' ? current.draft : undefined
-  const activeQuote = current?.stage === 'quoted' && current.account === config?.account && current.expires > Date.now()
+  const activeQuote = current?.stage === 'quoted' && current.account === config.account && current.expires > Date.now()
   const action = changeShipping.bind(null, order.id)
   const { result } = await searchParams
   const message = typeof result === 'string' && Object.hasOwn(messages, result) ? messages[result] : null
   return <div className="catalog staff-portal">
     <Link href="/staff#fulfillment">Back to fulfillment</Link>
     <h1>EasyParcel shipping · Order #{order.id}</h1>
-    <p>Sandbox only. Use sample contact details, not real customer information.</p>
+    <p>{live ? 'Live shipping. Booking charges the live EasyParcel account and creates a real shipment.' :
+      'Sandbox only. Use sample contact details, not real customer information.'}</p>
     {message && <p role="status">{message}</p>}
     {current?.stage === 'booked' ? <section>
       <h2>{current.service}</h2>
       <p>EasyParcel order: {current.result.order} · Shipment: {current.result.shipment}</p>
       <p>Tracking number: {current.result.awb || 'Not assigned yet'}{current.result.status && ` · ${current.result.status}`}</p>
-      <form action={action}><button name="command" value="refresh">Refresh tracking</button></form>
+      {current.account === config.account && <form action={action}><button name="command" value="refresh">Refresh tracking</button></form>}
     </section> : current?.stage === 'submitting' ? <p>
-      A booking was started. Verify the result in the EasyParcel sandbox using reference {current.key}. Do not rebook.
+      A booking was started. Verify the result in the EasyParcel {live ? 'live' : 'sandbox'} account using reference {current.key}. Do not rebook.
     </p> : order.fulfilled_at ? <p>This order is already fulfilled.</p> : <>
       {activeQuote && <section>
         <h2>Courier quotes</h2>
-        <p>Pickup from {draft?.sender.postcode} to {draft?.receiver.postcode}. Prices are estimates; booking uses sandbox credit.</p>
+        <p>Pickup from {draft?.sender.postcode}. Prices are estimates; booking uses {live ? 'live' : 'sandbox'} credit.</p>
+        {draft && <p>Deliver to {draft.receiver.name}, {draft.receiver.address_1}{draft.receiver.address_2 &&
+          `, ${draft.receiver.address_2}`}, {draft.receiver.postcode} {draft.receiver.city}, {' '}
+          {shippingStates.find(state => state.code === draft.receiver.subdivision_code)?.name} · +60{draft.receiver.phone_number}</p>}
         {draft?.rates.length ? <form action={action} className="staff-form">
           <input type="hidden" name="quote" value={current.key} />
           <label>Courier <select name="service" required defaultValue="">
             <option value="" disabled>Choose a courier</option>
             {draft.rates.map(rate => <option key={rate.service} value={rate.service}>{rate.name} · RM {rate.price.toFixed(2)} · {rate.date}</option>)}
           </select></label>
-          <button name="command" value="book">Book sandbox shipment</button>
+          <button name="command" value="book">Book {live ? 'live' : 'sandbox'} shipment</button>
         </form> : <p>No eligible pickup service for these details and date.</p>}
       </section>}
       <section>

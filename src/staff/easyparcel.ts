@@ -16,13 +16,19 @@ export function contact(fields: Record<string, unknown>) {
 }
 
 export function easyParcelConfig() {
-  if (process.env.VERCEL_ENV === 'production' && process.env.EASYPARCEL_ENABLE_PRODUCTION !== 'true') return null
-  const { EASYPARCEL_SANDBOX_TOKEN: token, EASYPARCEL_SANDBOX_ACCOUNT_ID: account,
-    EASYPARCEL_SANDBOX_SENDER: senderJson } = process.env
+  const { EASYPARCEL_MODE: mode = 'test', VERCEL_ENV, EASYPARCEL_ENABLE_PRODUCTION } = process.env
+  if (mode !== 'test' && mode !== 'live') return null
+  if (mode === 'live' ? VERCEL_ENV !== 'production' :
+    VERCEL_ENV === 'production' && EASYPARCEL_ENABLE_PRODUCTION !== 'true') return null
+  const prefix = mode === 'live' ? 'EASYPARCEL_LIVE' : 'EASYPARCEL_SANDBOX'
+  const token = process.env[`${prefix}_TOKEN`], account = process.env[`${prefix}_ACCOUNT_ID`],
+    senderJson = process.env[`${prefix}_SENDER`]
+  if (mode === 'live' && (account === process.env.EASYPARCEL_SANDBOX_ACCOUNT_ID ||
+    token?.trim() === process.env.EASYPARCEL_SANDBOX_TOKEN?.trim())) return null
   if (!token?.trim() || !account || !/^\d+$/.test(account) || !senderJson) return null
   try {
     const sender = contact(JSON.parse(senderJson))
-    return sender ? { token: token.trim(), account, sender } : null
+    return sender ? { mode: mode === 'live' ? 'live' as const : 'test' as const, token: token.trim(), account, sender } : null
   } catch { return null }
 }
 

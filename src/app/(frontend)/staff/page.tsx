@@ -69,7 +69,8 @@ export default async function StaffPage({ searchParams }: {
   const myPage = pageNumber(params.mine)
   const queuePage = pageNumber(params.queue)
   const fulfillmentPage = pageNumber(params.fulfillment)
-  const shippingEnabled = Boolean(easyParcelConfig())
+  const shipping = easyParcelConfig()
+  const fulfillmentMode = shipping?.mode === 'live' ? 'live' : 'test'
   const message = Object.entries(messages).find(([key]) => key === params.result)?.[1]
   const reviewer = canReview(user)
   const access = { user, overrideAccess: false, depth: 0 } as const
@@ -129,7 +130,7 @@ export default async function StaffPage({ searchParams }: {
     </section>}
     {fulfillment && <section id="fulfillment">
       <h2>Order fulfillment</h2>
-      <p>Test orders only. Marking an order fulfilled does not change payment, inventory, or shipping.</p>
+      <p>{fulfillmentMode === 'live' ? 'Live orders only.' : 'Test orders only.'} Marking an order fulfilled does not change payment, inventory, or shipping.</p>
       {fulfillment.docs.length ? <ul className="staff-list">{fulfillment.docs.map(order => {
         const lines = orderLines(order.items)
         return <li key={order.id}>
@@ -137,13 +138,13 @@ export default async function StaffPage({ searchParams }: {
           <p>{order.provider === 'stripe' ? 'Stripe' : 'CHIP'} · Paid</p>
           {lines.length ? <ul>{lines.map(({ name, quantity }, index) =>
             <li key={index}>{quantity} × {name}</li>)}</ul> : <p>Item details unavailable.</p>}
-          {shippingEnabled && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>EasyParcel shipping</Link>}
+          {shipping && order.currency.toLowerCase() === 'myr' && <Link href={`/staff/shipping/${order.id}`}>EasyParcel shipping</Link>}
           <form action={markOrderFulfilled} className="cart-actions" aria-label={`Fulfill order ${order.id}`}>
             <input type="hidden" name="id" value={order.id} />
             <button>Mark fulfilled</button>
           </form>
         </li>
-      })}</ul> : <p>No paid test orders to fulfill on this page.</p>}
+      })}</ul> : <p>No paid {fulfillmentMode} orders to fulfill on this page.</p>}
       <Pages label="Fulfillment pages" previous={fulfillment.prevPage} next={fulfillment.nextPage}
         href={page => href('fulfillment', page, 'fulfillment')} />
     </section>}

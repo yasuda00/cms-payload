@@ -2,7 +2,7 @@
 import { getPayload } from 'payload'
 import { afterEach, expect, it, vi } from 'vitest'
 import config from '@/payload.config'
-import { fulfillOrder } from '@/staff/fulfillment'
+import { fulfillmentQueue, fulfillOrder } from '@/staff/fulfillment'
 import { malaysiaDate, shippingOrder, updateShipping } from '@/staff/shipping'
 import type { User } from '@/payload-types'
 
@@ -15,6 +15,7 @@ it('quotes from the provider envelope, claims only one booking, and updates an i
   const seed = { provider: 'stripe', status: 'paid', currency: 'myr', amount: 5000, items: [{ name: 'Shirt', quantity: 1 }] } as const
   const orders = await Promise.all((['test', 'live', 'test'] as const).map(mode => payload.create({ collection: 'orders', data: { ...seed, items: [...seed.items], mode } })))
   const [order, live, uncertain] = orders
+  vi.stubEnv('EASYPARCEL_MODE', 'test')
   vi.stubEnv('VERCEL_ENV', 'preview')
   vi.stubEnv('EASYPARCEL_SANDBOX_TOKEN', 'fixture')
   vi.stubEnv('EASYPARCEL_SANDBOX_ACCOUNT_ID', '101')
@@ -22,7 +23,9 @@ it('quotes from the provider envelope, claims only one booking, and updates an i
   let failBooking = false
   const fetchProvider = vi.fn(async (url: string, opts: RequestInit) => {
     const body = JSON.parse(String(opts.body))
-    expect(opts.headers).toMatchObject({ 'X-Account-Id': '101' })
+    expect(opts.headers).toMatchObject(process.env.EASYPARCEL_MODE === 'live'
+      ? { 'X-Account-Id': '202', Authorization: 'Bearer fixture-live' }
+      : { 'X-Account-Id': '101', Authorization: 'Bearer fixture' })
     const envelope = (data: unknown) => Response.json({ status_code: 200, data })
     if (url.endsWith('/quotations')) {
       expect(body.shipment[0]).toMatchObject({ receiver: { postcode: '11950', country: 'MY' }, parcel_value: 50 })
@@ -57,10 +60,10 @@ it('quotes from the provider envelope, claims only one booking, and updates an i
     vi.stubEnv('EASYPARCEL_ENABLE_PRODUCTION', 'true')
     expect(await updateShipping(payload, operator, live.id, quote)).toBe('unavailable')
     expect(fetchProvider).not.toHaveBeenCalled()
-    const get = async (id: number) => (await shippingOrder(payload, operator, id))?.easy_parcel
-    const quoteOrder = async (id: number) => {
+    const get = async (id: number, mode: 'test' | 'live' = 'test') => (await shippingOrder(payload, operator, id, mode))?.easy_parcel
+    const quoteOrder = async (id: number, mode: 'test' | 'live' = 'test') => {
       expect(await updateShipping(payload, operator, id, quote)).toBe('quoted')
-      const state = await get(id)
+      const state = await get(id, mode)
       expect(state?.stage === 'quoted' && state.draft.rates).toEqual([{ service: 'EP-CS096', name: 'Aramex pickup', price: 10.84, date: malaysiaDate() }])
       return form({ command: 'book', quote: state!.key, service: 'EP-CS096' })
     }
@@ -81,6 +84,30 @@ it('quotes from the provider envelope, claims only one booking, and updates an i
     expect(await updateShipping(payload, operator, uncertain.id, uncertainChoice)).toBe('stale')
     expect(await fulfillOrder(payload, operator, uncertain.id)).toBe(false)
     expect(fetchProvider.mock.calls.filter(([url]) => url.endsWith('/submit_orders'))).toHaveLength(2)
+
+    const beforeLive = fetchProvider.mock.calls.length
+    vi.stubEnv('EASYPARCEL_MODE', 'live')
+    vi.stubEnv('EASYPARCEL_LIVE_TOKEN', '')
+    expect(await updateShipping(payload, staff, live.id, quote)).toBe('disabled')
+    vi.stubEnv('EASYPARCEL_LIVE_TOKEN', 'fixture-live')
+    vi.stubEnv('EASYPARCEL_LIVE_ACCOUNT_ID', '101')
+    vi.stubEnv('EASYPARCEL_LIVE_SENDER', JSON.stringify(contact))
+    expect(await updateShipping(payload, staff, live.id, quote)).toBe('disabled')
+    vi.stubEnv('EASYPARCEL_LIVE_ACCOUNT_ID', '202')
+    vi.stubEnv('VERCEL_ENV', 'preview')
+    expect(await updateShipping(payload, staff, live.id, quote)).toBe('disabled')
+    vi.stubEnv('VERCEL_ENV', 'production')
+    expect(await updateShipping(payload, staff, uncertain.id, quote)).toBe('unavailable')
+    expect(await fulfillOrder(payload, staff, uncertain.id)).toBe(false)
+    expect(fetchProvider).toHaveBeenCalledTimes(beforeLive)
+    const queue = await fulfillmentQueue(payload, staff, 1)
+    expect(queue?.docs.map(row => row.id)).toContain(live.id)
+    expect(queue?.docs.map(row => row.id)).not.toContain(uncertain.id)
+    failBooking = false
+    const liveChoice = await quoteOrder(live.id, 'live')
+    expect(await updateShipping(payload, staff, live.id, liveChoice)).toBe('booked')
+    expect(await updateShipping(payload, staff, live.id, form({ command: 'refresh' }))).toBe('refreshed')
+    expect(await fulfillOrder(payload, staff, live.id)).toBe(true)
   } finally {
     await payload.delete({ collection: 'orders', where: { id: { in: orders.map(row => row.id) } } })
     await payload.delete({ collection: 'users', where: { email: { equals: `shipping-${order.id}@example.test` } } })

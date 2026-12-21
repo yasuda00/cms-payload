@@ -15,19 +15,19 @@ export function malaysiaDate() {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'short' }).format(new Date())
 }
 
-export async function shippingOrder(payload: Payload, user: User | null, id: number) {
+export async function shippingOrder(payload: Payload, user: User | null, id: number, mode: 'test' | 'live') {
   if (!canFulfill(user) || !Number.isInteger(id) || id <= 0 || id > 2147483647) return null
   const { rows } = await payload.db.pool.query<ShippingOrder>(`
     SELECT id, amount, items, easy_parcel, fulfilled_at FROM orders
-    WHERE id = $1 AND status = 'paid' AND mode = 'test' AND lower(currency) = 'myr'
-  `, [id])
+    WHERE id = $1 AND status = 'paid' AND mode = $2 AND lower(currency) = 'myr'
+  `, [id, mode])
   return rows[0] ?? null
 }
 
 export async function updateShipping(payload: Payload, user: User, id: number, form: FormData) {
   const config = easyParcelConfig()
   if (!config) return 'disabled'
-  const order = await shippingOrder(payload, user, id)
+  const order = await shippingOrder(payload, user, id, config.mode)
   if (!order) return 'unavailable'
   const current = order.easy_parcel
   const command = form.get('command')
@@ -48,8 +48,8 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
     const next: Shipping = { stage: 'quoted', account: config.account, key: randomUUID(),
       expires: Date.now() + 10 * 60_000, draft: { ...input, rates } }
     const result = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
-      WHERE id = $1 AND status = 'paid' AND mode = 'test' AND fulfilled_at IS NULL
-        AND easy_parcel IS NOT DISTINCT FROM $3::jsonb`, [id, JSON.stringify(next), current && JSON.stringify(current)])
+      WHERE id = $1 AND status = 'paid' AND mode = $4 AND fulfilled_at IS NULL
+        AND easy_parcel IS NOT DISTINCT FROM $3::jsonb`, [id, JSON.stringify(next), current && JSON.stringify(current), config.mode])
     return result.rowCount === 1 ? 'quoted' : 'stale'
   }
   if (command === 'book' && !order.fulfilled_at && current?.stage === 'quoted' && current.account === config.account &&
@@ -59,8 +59,8 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
     // Claim before dispatch. Fail closed after an uncertain write; never submit another booking for this order.
     const pending = { stage: 'submitting', account: config.account, key: current.key, service: rate.name, staff: user.id } as const
     const claim = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
-      WHERE id = $1 AND status = 'paid' AND mode = 'test' AND fulfilled_at IS NULL
-        AND easy_parcel->>'stage' = 'quoted' AND easy_parcel->>'key' = $3`, [id, JSON.stringify(pending), current.key])
+      WHERE id = $1 AND status = 'paid' AND mode = $4 AND fulfilled_at IS NULL
+        AND easy_parcel->>'stage' = 'quoted' AND easy_parcel->>'key' = $3`, [id, JSON.stringify(pending), current.key, config.mode])
     if (claim.rowCount !== 1) return 'stale'
     try {
       const booked = await book(config, current.draft, rate, current.key)

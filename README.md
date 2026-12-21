@@ -45,11 +45,11 @@ Apply the staff portal migration to the target database with `npm run payload --
 
 Platform admins use `/admin` to create staff accounts and publish shared text policies under **Staff → Staff Policies**. At `/staff`, staff can read shared policies, submit requests to a department, and track their own requests. Assign the **Department reviewer** role and department(s) to enable the review queue for those departments. Platform admins may review across departments. No one can review their own request, and a recorded decision cannot be overwritten. Keep demo entries free of sensitive personal or payment information.
 
-### Test order fulfillment
+### Order fulfillment
 
-Apply the `order_fulfillment` migration to the target database before deploying this version. In `/admin`, assign a staff account to **Store Operations**. That account (or a platform admin) can open **Order fulfillment** in `/staff`, view paid test orders from Stripe and CHIP, and mark them fulfilled. The order leaves the queue; `/admin` → **Orders** retains its fulfillment timestamp and staff account alongside its unchanged **Paid** status. This does not adjust stock, book shipping, or act on live orders.
+Apply the `order_fulfillment` migration to the target database before deploying this version. In `/admin`, assign a staff account to **Store Operations**. That account (or a platform admin) can open **Order fulfillment** in `/staff`, view paid test orders (or paid live orders when live shipping is configured), and mark them fulfilled. The order leaves the queue; `/admin` → **Orders** retains its fulfillment timestamp and staff account alongside its unchanged **Paid** status. Marking fulfilled does not adjust stock or book a shipment.
 
-### EasyParcel sandbox shipping
+### EasyParcel shipping
 
 Apply the `easyparcel_shipping` migration before deploying this version. Set `EASYPARCEL_SANDBOX_TOKEN` to an access token authorized by an [EasyParcel Developer Hub sandbox connection](https://easyparcel.github.io/OpenAPI/#sandbox-account), and `EASYPARCEL_SANDBOX_ACCOUNT_ID` to that sandbox account's ID. EasyParcel selects the environment from the authorized account, not the API URL: **never put live credentials in these variables**. Replace expired sandbox access tokens in deployment settings.
 
@@ -57,7 +57,11 @@ On Vercel Production, sandbox shipping is off by default. To test on the product
 
 Set `EASYPARCEL_SANDBOX_SENDER` to JSON with `name`, `phone` (without +60 or leading zero), `address`, optional `address2`, `city`, `postcode`, and `state` (an ISO code such as `MY-07`). In `/staff` → **Order fulfillment**, open **EasyParcel shipping** for a paid MYR test order. Enter synthetic recipient and parcel details, get rates for a pickup date, then explicitly book a courier. Use **Refresh tracking** to fetch the EasyParcel shipment status and AWB; an AWB may not be assigned immediately. The shipping page remains available by its URL after fulfillment. Stripe and CHIP checkout are unchanged.
 
-If a booking is unconfirmed, look it up in the sandbox by the reference shown. The app blocks duplicate submissions and does not retry an uncertain booking or mark that order fulfilled. The read-only EasyParcel MCP is used to verify provider behavior in development, not to book shipments or provide runtime credentials.
+**Live cutover (configuration only):** Use commercial-eligible hosting and an authorized, funded EasyParcel live account. In Vercel **Production** set `EASYPARCEL_MODE=live`, `EASYPARCEL_LIVE_TOKEN`, `EASYPARCEL_LIVE_ACCOUNT_ID`, and `EASYPARCEL_LIVE_SENDER` (same JSON format, with the real pickup address), then redeploy. Keep local and Preview on `EASYPARCEL_MODE=test` or leave the mode unset. EasyParcel determines the environment from the authorized account; confirm the token and account ID belong to the live account before enabling it. Missing live settings do not fall back to sandbox shipping.
+
+Live mode exposes paid live orders in the staff queue. EasyParcel supports domestic Malaysian MYR orders in this workflow. Staff enter the verified recipient details and packed parcel dimensions, review the destination and quote, then explicitly book. Booking can incur a real charge. Use the EasyParcel dashboard for labels. Stripe and CHIP payment settings are independent; sandbox payments never become live orders. Before routine use, verify a shipment you actually intend to send, including the charge and the shipment reference. To disable live booking, remove `EASYPARCEL_MODE=live` and redeploy; this does not cancel existing shipments.
+
+If a booking is unconfirmed, look it up in the matching EasyParcel account by the reference shown. The app blocks duplicate submissions and does not retry an uncertain booking or mark that order fulfilled. The read-only EasyParcel MCP is used to verify provider behavior in development, not to book shipments or provide runtime credentials.
 
 ## How it works
 
