@@ -12,14 +12,17 @@ export function contact(fields: Record<string, unknown>) {
 }
 
 export function easyParcelAccount() {
-  const { EASYPARCEL_MODE: mode = 'test', VERCEL_ENV, EASYPARCEL_ENABLE_PRODUCTION } = process.env
-  if (mode !== 'test' && mode !== 'live') return null
-  if (mode === 'live' ? VERCEL_ENV !== 'production' :
-    VERCEL_ENV === 'production' && EASYPARCEL_ENABLE_PRODUCTION !== 'true') return null
+  const { EASYPARCEL_MODE: setting = 'test', VERCEL_ENV, EASYPARCEL_ENABLE_PRODUCTION } = process.env
+  if (setting !== 'test' && setting !== 'sandbox' && setting !== 'live') return null
+  const mode = setting === 'live' ? 'live' : 'test'
+  const production = VERCEL_ENV === 'production'
+  if (mode === 'live' && !production) return null
+  // Keep the old opt-in working until existing deployments switch to MODE=sandbox.
+  if (setting === 'test' && production && EASYPARCEL_ENABLE_PRODUCTION !== 'true') return null
   const prefix = mode === 'live' ? 'EASYPARCEL_LIVE' : 'EASYPARCEL_SANDBOX'
   const account = process.env[`${prefix}_ACCOUNT_ID`]
   if (!account || !/^\d+$/.test(account) || (mode === 'live' && account === process.env.EASYPARCEL_SANDBOX_ACCOUNT_ID)) return null
-  return { mode: mode === 'live' ? 'live' as const : 'test' as const, account, prefix }
+  return { mode, account, prefix } as const
 }
 
 export function easyParcelConfig() {
