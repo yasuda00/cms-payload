@@ -3,7 +3,7 @@ import type { Payload } from 'payload'
 import type { User } from '@/payload-types'
 import type { DeliveryAddress } from '@/shop/deliveryAddress'
 import type { ShippingPlan } from '@/shop/shippingPlan'
-import { book, contact, easyParcelConfig, quotes, shipmentDetails, type ShippingDraft } from './easyparcel'
+import { book, contact, easyParcelConfig, prepareBooking, quotes, shipmentDetails, type ShippingDraft } from './easyparcel'
 import { assignParcels } from './parcelAssignments'
 import { canFulfill, orderLines } from './fulfillment'
 import type { PackagedShipping, ParcelShipping, Shipping } from './shippingState'
@@ -72,7 +72,7 @@ async function updatePlannedShipping(
     const next = [...parcels]
     await Promise.all(unbooked.map(async (i, j) => {
       const input = { sender: config.sender, receiver, parcel: sizes[j], value: actualParcels[i].value, content: actualParcels[i].content }
-      const available = await quotes(config, input, date)
+      const available = await quotes(payload.db.pool, config, input, date)
       const preferred = available.find(rate => rate.service === (plan.parcels[i] ?? plan.parcels[0]).rate.service)
       next[i] = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel: sizes[j],
         expires: Date.now() + 10 * 60_000, draft: { ...input, rates: plan.deliveryTerms === 'standard' || !preferred ? available : [preferred] } }
@@ -98,11 +98,12 @@ async function updatePlannedShipping(
     }
     if (pickupEstimate(next) > plan.shippingAmount &&
       form.get('overrunApproved') !== 'yes') return 'reviewRequired'
+    await prepareBooking(payload.db.pool, config)
     // Claim the reviewed set before dispatch, then record each result independently.
     if (!await savePlan({ ...current, parcels: next })) return 'stale'
     const results = await Promise.all(jobs.map(async ({ i, rate, quote, claim }) => {
       try {
-        const result = await book(config, quote.draft, rate, claim.key)
+        const result = await book(payload.db.pool, config, quote.draft, rate, claim.key)
         const path = ['parcels', String(i)]
         const { rowCount } = await payload.db.pool.query(`UPDATE orders
           SET easy_parcel = jsonb_set(easy_parcel, $2::text[], $3::jsonb, false), updated_at = now()
@@ -159,7 +160,7 @@ async function updatePlannedShipping(
     const date = form.get('date')
     if (!receiver || !pickupDate(date) || Object.values(parcel).some(n => n <= 0)) return 'invalid'
     const input = { receiver, sender: config.sender, parcel, value: planned.value, content: planned.content }
-    const available = await quotes(config, input, date)
+    const available = await quotes(payload.db.pool, config, input, date)
     const selected = available.find(rate => rate.service === preferred.service)
     const rates = selected ? [selected] : available
     const next: ParcelShipping = { stage: 'quoted', account: plan.account, key: randomUUID(), parcel,
@@ -173,16 +174,17 @@ async function updatePlannedShipping(
     if (rate.service !== preferred.service && form.get('deliveryChangeApproved') !== 'yes') return 'reviewRequired'
     const pending = { stage: 'submitting', account: plan.account, key: previous.key, service: rate.name,
       staff: user.id, parcel: previous.parcel } as const
+    await prepareBooking(payload.db.pool, config)
     if (!await save(previous, pending)) return 'stale'
     // Any post-claim failure leaves this parcel locked for reconciliation, not retry.
     try {
-      const result = await book(config, previous.draft, rate, previous.key)
+      const result = await book(payload.db.pool, config, previous.draft, rate, previous.key)
       return await save(pending, { ...pending, stage: 'booked', result }) ? 'booked' : 'unconfirmed'
     } catch { return 'unconfirmed' }
   }
 
   if (command === 'refresh' && previous?.stage === 'booked') {
-    const result = await shipmentDetails(config, previous.result)
+    const result = await shipmentDetails(payload.db.pool, config, previous.result)
     return await save(previous, { ...previous, result }, true) ? 'refreshed' : 'stale'
   }
   return 'stale'
@@ -206,7 +208,7 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
     if (!receiver || !content || !Number.isFinite(value) || value <= 0 || Object.values(parcel).some(n => n <= 0) ||
         !pickupDate(date)) return 'invalid'
     const input = { receiver, sender: config.sender, parcel, value, content }
-    const rates = await quotes(config, input, date)
+    const rates = await quotes(payload.db.pool, config, input, date)
     const next: Shipping = { stage: 'quoted', account: config.account, key: randomUUID(),
       expires: Date.now() + 10 * 60_000, draft: { ...input, rates } }
     const result = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
@@ -218,6 +220,7 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
       current.key === form.get('quote') && current.expires > Date.now()) {
     const rate = current.draft.rates.find(r => r.service === form.get('service'))
     if (!rate || rate.date < malaysiaDate()) return 'stale'
+    await prepareBooking(payload.db.pool, config)
     // Claim before dispatch. Fail closed after an uncertain write; never submit another booking for this order.
     const pending = { stage: 'submitting', account: config.account, key: current.key, service: rate.name, staff: user.id } as const
     const claim = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
@@ -225,7 +228,7 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
         AND easy_parcel->>'stage' = 'quoted' AND easy_parcel->>'key' = $3`, [id, JSON.stringify(pending), current.key, config.mode])
     if (claim.rowCount !== 1) return 'stale'
     try {
-      const booked = await book(config, current.draft, rate, current.key)
+      const booked = await book(payload.db.pool, config, current.draft, rate, current.key)
       const saved = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
         WHERE id = $1 AND easy_parcel->>'stage' = 'submitting' AND easy_parcel->>'key' = $3`,
       [id, JSON.stringify({ ...pending, stage: 'booked', result: booked }), current.key])
@@ -235,7 +238,7 @@ export async function updateShipping(payload: Payload, user: User, id: number, f
     }
   }
   if (command === 'refresh' && current?.stage === 'booked' && current.account === config.account) {
-    const result = await shipmentDetails(config, current.result)
+    const result = await shipmentDetails(payload.db.pool, config, current.result)
     const saved = await payload.db.pool.query(`UPDATE orders SET easy_parcel = $2::jsonb, updated_at = now()
       WHERE id = $1 AND easy_parcel = $3::jsonb`, [id, JSON.stringify({ ...current, result }), JSON.stringify(current)])
     return saved.rowCount === 1 ? 'refreshed' : 'stale'

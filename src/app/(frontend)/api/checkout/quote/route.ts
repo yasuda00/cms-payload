@@ -46,7 +46,7 @@ export async function POST(request: Request) {
       where: { active: { equals: true } }, limit: MAX_CARTONS + 1 })
     if (!cartons.length || cartons.length > MAX_CARTONS) return error('Delivery is temporarily unavailable. Please contact the store.', 503)
     stage = 'build_quote'
-    const options = await shippingOptions(shipping, lines, packing, address, cartons)
+    const options = await shippingOptions(payload.db.pool, shipping, lines, packing, address, cartons)
     if (!options.length) return error('No delivery option is available for this cart and address.', 422)
     return Response.json({ options, subtotal: amount }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (cause) {

@@ -1,5 +1,6 @@
 import { parseDeliveryAddress } from '@/shop/deliveryAddress'
 import { shipmentLabelUrl, shipmentStatusByCode, type TrackingEvent } from './shippingState'
+import { easyParcelAccessToken, EasyParcelOAuthError, type EasyParcelPool } from './easyparcelOAuth'
 
 type Contact = NonNullable<ReturnType<typeof contact>>
 export function contact(fields: Record<string, unknown>) {
@@ -25,11 +26,18 @@ export function easyParcelConfig() {
   const shipping = easyParcelAccount()
   if (!shipping) return null
   const { mode, account, prefix } = shipping
-  const token = process.env[`${prefix}_TOKEN`], senderJson = process.env[`${prefix}_SENDER`]
-  if (!token?.trim() || !senderJson || (mode === 'live' && token.trim() === process.env.EASYPARCEL_SANDBOX_TOKEN?.trim())) return null
+  const token = process.env[`${prefix}_TOKEN`]?.trim(), senderJson = process.env[`${prefix}_SENDER`]
+  const seed = process.env[`${prefix}_REFRESH_TOKEN`]?.trim()
+  const clientId = process.env[`${prefix}_CLIENT_ID`]?.trim()
+  const clientSecret = process.env[`${prefix}_CLIENT_SECRET`]?.trim()
+  const secret = process.env.PAYLOAD_SECRET
+  const oauth = seed && clientId && clientSecret && secret ? { mode, account, seed, clientId, clientSecret, secret } : null
+  if (!senderJson || ((seed || clientId || clientSecret) && !oauth)) return null
+  if (oauth ? mode === 'live' && seed === process.env.EASYPARCEL_SANDBOX_REFRESH_TOKEN?.trim() :
+    !token || (mode === 'live' && token === process.env.EASYPARCEL_SANDBOX_TOKEN?.trim())) return null
   try {
     const sender = contact(JSON.parse(senderJson))
-    return sender ? { mode, token: token.trim(), account, sender } : null
+    return sender ? { mode, token, oauth, account, sender } : null
   } catch { return null }
 }
 
@@ -45,21 +53,39 @@ type Operation = 'quotations' | 'submit_orders' | 'details'
 
 export class EasyParcelRequestError extends Error {
   constructor(readonly operation: Operation,
-    readonly kind: 'timeout' | 'network' | 'http' | 'invalid_json' | 'api' | 'invalid_response' | 'quote_rejected',
+    readonly kind: 'timeout' | 'network' | 'http' | 'invalid_json' | 'api' | 'invalid_response' | 'quote_rejected' | EasyParcelOAuthError['kind'],
     readonly httpStatus?: number, readonly apiStatus?: number) {
     super('EasyParcel request failed')
   }
 }
 
-async function request(config: Config, operation: Operation, body: object, key?: string) {
-  const res = await fetch(`https://api.easyparcel.com/open_api/2026-12/shipment/${operation}`, {
+async function tokenFor(pool: EasyParcelPool, config: Config, operation: Operation, rejected?: string) {
+  if (!config.oauth) return config.token!
+  try { return await easyParcelAccessToken(pool, config.oauth, rejected) } catch (cause) {
+    if (cause instanceof EasyParcelOAuthError) throw new EasyParcelRequestError(operation, cause.kind, cause.status)
+    throw cause
+  }
+}
+
+export async function prepareBooking(pool: EasyParcelPool, config: Config) {
+  if (config.oauth) await tokenFor(pool, config, 'submit_orders')
+}
+
+async function request(pool: EasyParcelPool, config: Config, operation: Operation, body: object, key?: string) {
+  const send = (token: string) => fetch(`https://api.easyparcel.com/open_api/2026-12/shipment/${operation}`, {
     method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.token}`,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`,
       'X-Account-Id': config.account, ...(key && { 'Idempotency-Key': key }) },
     body: JSON.stringify(body),
   }).catch((cause: unknown) => {
     throw new EasyParcelRequestError(operation, cause instanceof Error && cause.name === 'TimeoutError' ? 'timeout' : 'network')
   })
+  const token = await tokenFor(pool, config, operation)
+  let res = await send(token)
+  if (config.oauth && res.status === 401 && (operation !== 'submit_orders' || key)) {
+    await res.body?.cancel().catch(() => {})
+    res = await send(await tokenFor(pool, config, operation, token))
+  }
   if (!res.ok) throw new EasyParcelRequestError(operation, 'http', res.status)
   const envelope = record(await res.json().catch((cause: unknown) => {
     throw new EasyParcelRequestError(operation, cause instanceof Error &&
@@ -83,9 +109,9 @@ export type Shipment = {
 }
 export type ShippingDraft = { sender: Contact; receiver: Contact; parcel: Parcel; value: number; content: string; rates: Rate[] }
 
-export async function quotes(config: Config, draft: Omit<ShippingDraft, 'rates'>, date: string): Promise<Rate[]> {
+export async function quotes(pool: EasyParcelPool, config: Config, draft: Omit<ShippingDraft, 'rates'>, date: string): Promise<Rate[]> {
   const route = ({ postcode, subdivision_code, country_code }: Contact) => ({ postcode, subdivision_code, country: country_code })
-  const [result] = await request(config, 'quotations', { auto_apply_coupon: false, shipment: [{
+  const [result] = await request(pool, config, 'quotations', { auto_apply_coupon: false, shipment: [{
     sender: route(draft.sender), receiver: route(draft.receiver), ...draft.parcel,
     parcel_value: draft.value, parcel_value_currency_code: 'MYR',
   }] })
@@ -107,8 +133,8 @@ export async function quotes(config: Config, draft: Omit<ShippingDraft, 'rates'>
   return [...rates.values()].sort((a, b) => a.price - b.price)
 }
 
-export async function book(config: Config, draft: ShippingDraft, rate: Rate, key: string): Promise<Shipment> {
-  const [entry] = await request(config, 'submit_orders', { auto_apply_coupon: false, shipment: [{
+export async function book(pool: EasyParcelPool, config: Config, draft: ShippingDraft, rate: Rate, key: string): Promise<Shipment> {
+  const [entry] = await request(pool, config, 'submit_orders', { auto_apply_coupon: false, shipment: [{
     reference: key, service_id: rate.service, collection_date: rate.date,
     sender: draft.sender, receiver: draft.receiver, ...draft.parcel,
     item: [{ ...draft.parcel, content: draft.content, value: draft.value, currency_code: 'MYR', quantity: 1 }],
@@ -124,8 +150,8 @@ export async function book(config: Config, draft: ShippingDraft, rate: Rate, key
 
 const statusByCode = (code: unknown) => typeof code === 'number' ? shipmentStatusByCode[code] : undefined
 
-export async function shipmentDetails(config: Config, current: Shipment): Promise<Shipment> {
-  const [entry] = await request(config, 'details', { shipment_number: current.shipment })
+export async function shipmentDetails(pool: EasyParcelPool, config: Config, current: Shipment): Promise<Shipment> {
+  const [entry] = await request(pool, config, 'details', { shipment_number: current.shipment })
   const row = record(entry), detail = record(row.shipment_details)
   if (row.shipment_number !== current.shipment || row.order_number !== current.order || !Object.keys(detail).length) {
     throw new Error('EasyParcel shipment mismatch')
