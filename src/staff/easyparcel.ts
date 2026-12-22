@@ -35,17 +35,36 @@ const label = (value: unknown) => typeof value === 'string' ? value.trim().slice
 const identifier = (value: unknown) => typeof value === 'string' && /^[\w-]{1,64}$/.test(value) ? value : ''
 const money = (value: unknown) => (typeof value === 'number' || typeof value === 'string') && /^\d+(\.\d{1,2})?$/.test(String(value)) && Number.isFinite(Number(value)) ? Number(value) : null
 
-async function request(config: Config, operation: 'quotations' | 'submit_orders' | 'details' | 'tracking_status', body: object, key?: string) {
+type Operation = 'quotations' | 'submit_orders' | 'details' | 'tracking_status'
+
+export class EasyParcelRequestError extends Error {
+  constructor(readonly operation: Operation,
+    readonly kind: 'timeout' | 'network' | 'http' | 'invalid_json' | 'api' | 'invalid_response' | 'quote_rejected',
+    readonly httpStatus?: number, readonly apiStatus?: number) {
+    super('EasyParcel request failed')
+  }
+}
+
+async function request(config: Config, operation: Operation, body: object, key?: string) {
   const res = await fetch(`https://api.easyparcel.com/open_api/2026-12/shipment/${operation}`, {
     method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.token}`,
       'X-Account-Id': config.account, ...(key && { 'Idempotency-Key': key }) },
     body: JSON.stringify(body),
+  }).catch((cause: unknown) => {
+    throw new EasyParcelRequestError(operation, cause instanceof Error && cause.name === 'TimeoutError' ? 'timeout' : 'network')
   })
-  if (!res.ok) throw new Error('EasyParcel HTTP failure')
-  const envelope = record(await res.json())
+  if (!res.ok) throw new EasyParcelRequestError(operation, 'http', res.status)
+  const envelope = record(await res.json().catch((cause: unknown) => {
+    throw new EasyParcelRequestError(operation, cause instanceof Error &&
+      (cause.name === 'TimeoutError' || cause.name === 'AbortError') ? 'timeout' : 'invalid_json', res.status)
+  }))
   const rows = operation === 'tracking_status' ? record(envelope.data).results : envelope.data
-  if (envelope.status_code !== 200 || !Array.isArray(rows)) throw new Error('EasyParcel API failure')
+  const code = envelope.status_code
+  if (code !== 200 || !Array.isArray(rows)) {
+    const apiStatus = typeof code === 'number' && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined
+    throw new EasyParcelRequestError(operation, apiStatus && apiStatus !== 200 ? 'api' : 'invalid_response', res.status, apiStatus)
+  }
   return rows as unknown[]
 }
 
@@ -63,7 +82,9 @@ export async function quotes(config: Config, draft: Omit<ShippingDraft, 'rates'>
     sender: route(draft.sender), receiver: route(draft.receiver), ...draft.parcel,
     parcel_value: draft.value, parcel_value_currency_code: 'MYR',
   }] })
-  if (record(result).status !== 'success' || !Array.isArray(record(result).quotations)) throw new Error('EasyParcel quote failure')
+  if (record(result).status !== 'success' || !Array.isArray(record(result).quotations)) {
+    throw new EasyParcelRequestError('quotations', 'quote_rejected')
+  }
   const rates = new Map<string, Rate>()
   for (const entry of list(record(result).quotations)) {
     const { courier, pricing } = record(entry)

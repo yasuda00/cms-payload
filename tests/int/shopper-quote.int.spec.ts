@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { POST as quote } from '@/app/(frontend)/api/checkout/quote/route'
 import { POST as checkout } from '@/app/(frontend)/api/checkout/route'
 
@@ -14,9 +14,9 @@ const address = { name: 'Sample', address: 'Sample Street', city: 'Kuala Lumpur'
 const request = (body: object) => new Request('https://shop.example.test/api/checkout', {
   method: 'POST', headers: { origin: 'https://shop.example.test', 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
-it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
+beforeEach(() => {
   vi.stubEnv('SHOPPER_SHIPPING_QUOTES', 'true')
   vi.stubEnv('PAYLOAD_SECRET', 'shopper-quote-fixture')
   vi.stubEnv('EASYPARCEL_MODE', 'test')
@@ -24,6 +24,9 @@ it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
   vi.stubEnv('EASYPARCEL_SANDBOX_ACCOUNT_ID', '123')
   vi.stubEnv('EASYPARCEL_SANDBOX_TOKEN', 'sandbox_fixture')
   vi.stubEnv('EASYPARCEL_SANDBOX_SENDER', JSON.stringify({ ...address, postcode: '11950', state: 'MY-07' }))
+})
+
+it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
   const carton = { name: 'Demo carton', innerLength: 20, innerWidth: parcels === 1 ? 20 : 10, innerHeight: 10,
     outerLength: 21, outerWidth: parcels === 1 ? 21 : 11, outerHeight: 11, tareWeight: 0.25, maxWeight: 5 }
   const packing = { weight: 1, length: 20, width: 10, height: 10 }
@@ -73,3 +76,37 @@ it.each([1, 2])('quotes and charges each packed parcel (%i)', async parcels => {
     unit_amount: 850 * parcels, product_data: { name: 'Standard delivery' },
   } })
 })
+
+it.each(['database', 'http', 'invalid_json', 'api', 'quote_rejected', 'timeout', 'network'] as const)(
+  'logs a sanitized %s failure without changing the shopper response', async kind => {
+    const marker = 'private fixture detail'
+    const item = { productId: 1, variantId: null, quantity: 1, price: 2000, currency: 'MYR', name: marker }
+    const carton = { name: 'Demo carton', innerLength: 20, innerWidth: 20, innerHeight: 20,
+      outerLength: 21, outerWidth: 21, outerHeight: 21, tareWeight: 0.25, maxWeight: 5 }
+    find.mockImplementation(async ({ collection }) => {
+      if (collection === 'products') return { docs: [{ ...item, id: 1, packing: { weight: 1, length: 5, height: 5, width: 5 } }] }
+      if (kind === 'database') throw new Error(marker, { cause: { code: '42P01', detail: marker } })
+      return { docs: [carton] }
+    })
+    const provider = vi.fn(async () => {
+      if (kind === 'timeout' || kind === 'network') throw new DOMException(marker, kind === 'timeout' ? 'TimeoutError' : 'NetworkError')
+      if (kind === 'http') return new Response(marker, { status: 401 })
+      if (kind === 'invalid_json') return new Response(marker)
+      if (kind === 'quote_rejected') return Response.json({ status_code: 200, data: [{ status: 'error', message: marker }] })
+      return Response.json({ status_code: 422, message: marker })
+    })
+    vi.stubGlobal('fetch', provider)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await quote(request({ items: [item], deliveryAddress: address }))
+    expect(response.status).toBe(502)
+    expect(await response.json()).toEqual({ error: 'Could not get a delivery quote. Try again shortly.' })
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith('[shipping-quote-failed]', kind === 'database'
+      ? { stage: 'load_cartons', kind: 'missing_table' }
+      : { stage: 'easyparcel', operation: 'quotations', kind,
+          httpStatus: kind === 'http' ? 401 : ['api', 'invalid_json'].includes(kind) ? 200 : undefined,
+          apiStatus: kind === 'api' ? 422 : undefined })
+    expect(JSON.stringify(log.mock.calls)).not.toContain(marker)
+    expect(provider).toHaveBeenCalledTimes(kind === 'database' ? 0 : 1)
+  },
+)
