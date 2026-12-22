@@ -25,18 +25,44 @@ export function easyParcelAccount() {
   return { mode, account, prefix } as const
 }
 
+type EasyParcelPrefix = NonNullable<ReturnType<typeof easyParcelAccount>>['prefix']
+
+function easyParcelOAuthSettings(prefix: EasyParcelPrefix) {
+  const raw = process.env[`${prefix}_OAUTH`]
+  if (raw === undefined) return undefined
+  try {
+    const fields = record(JSON.parse(raw))
+    const { clientId, clientSecret, refreshToken, webhookSecret } = fields
+    if (typeof clientId !== 'string' || !clientId.trim() ||
+        typeof clientSecret !== 'string' || !clientSecret.trim() ||
+        typeof refreshToken !== 'string' || !refreshToken.trim() ||
+        (webhookSecret !== undefined && (typeof webhookSecret !== 'string' || !webhookSecret.trim()))) return null
+    return { clientId: clientId.trim(), clientSecret: clientSecret.trim(), seed: refreshToken.trim(),
+      webhookSecret: webhookSecret?.trim() }
+  } catch { return null }
+}
+
+export function easyParcelWebhookSecret(prefix: EasyParcelPrefix) {
+  return easyParcelOAuthSettings(prefix)?.webhookSecret || process.env[`${prefix}_WEBHOOK_SECRET`]?.trim()
+}
+
 export function easyParcelConfig() {
   const shipping = easyParcelAccount()
   if (!shipping) return null
   const { mode, account, prefix } = shipping
   const token = process.env[`${prefix}_TOKEN`]?.trim(), senderJson = process.env[`${prefix}_SENDER`]
-  const seed = process.env[`${prefix}_REFRESH_TOKEN`]?.trim()
-  const clientId = process.env[`${prefix}_CLIENT_ID`]?.trim()
-  const clientSecret = process.env[`${prefix}_CLIENT_SECRET`]?.trim()
+  const bundled = easyParcelOAuthSettings(prefix)
+  if (bundled === null) return null
+  const { seed, clientId, clientSecret } = bundled ?? {
+    seed: process.env[`${prefix}_REFRESH_TOKEN`]?.trim(),
+    clientId: process.env[`${prefix}_CLIENT_ID`]?.trim(),
+    clientSecret: process.env[`${prefix}_CLIENT_SECRET`]?.trim(),
+  }
   const secret = process.env.PAYLOAD_SECRET
   const oauth = seed && clientId && clientSecret && secret ? { mode, account, seed, clientId, clientSecret, secret } : null
   if (!senderJson || ((seed || clientId || clientSecret) && !oauth)) return null
-  if (oauth ? mode === 'live' && seed === process.env.EASYPARCEL_SANDBOX_REFRESH_TOKEN?.trim() :
+  if (oauth ? mode === 'live' && (seed === easyParcelOAuthSettings('EASYPARCEL_SANDBOX')?.seed ||
+    seed === process.env.EASYPARCEL_SANDBOX_REFRESH_TOKEN?.trim()) :
     !token || (mode === 'live' && token === process.env.EASYPARCEL_SANDBOX_TOKEN?.trim())) return null
   try {
     const sender = contact(JSON.parse(senderJson))

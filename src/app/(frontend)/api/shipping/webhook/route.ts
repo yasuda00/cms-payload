@@ -2,12 +2,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getPayload } from 'payload'
 import config from '@/payload.config'
 import { applyShippingEvent, parseShippingEvent } from '@/shop/shippingWebhook'
-import { easyParcelAccount } from '@/staff/easyparcel'
+import { easyParcelAccount, easyParcelWebhookSecret } from '@/staff/easyparcel'
 
 export async function POST(request: Request) {
   const shipping = easyParcelAccount()
   if (!shipping) return new Response(null, { status: 503 })
-  const secret = process.env[`${shipping.prefix}_WEBHOOK_SECRET`]?.trim()
+  const secret = easyParcelWebhookSecret(shipping.prefix)
   if (!secret) return new Response(null, { status: 503 })
 
   const signature = request.headers.get('easyparcel-signature')?.match(/^t=(\d{1,12}),\s*v1=([a-f0-9]{64})$/i)
